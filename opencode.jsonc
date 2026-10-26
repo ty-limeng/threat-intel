@@ -1,0 +1,19 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+
+  // Bundled skills in this workspace: Tor transport + public-Telegram search.
+  "permissions": [
+    { "action": "skill", "resource": "open-tor", "effect": "allow" },
+    { "action": "skill", "resource": "telegram-search", "effect": "allow" },
+
+    // Investigation entry points: transport/search/extraction only.
+    { "action": "shell", "resource": "python3 .opencode/skills/open-tor/scripts/opentor.py *", "effect": "allow" },
+    { "action": "shell", "resource": "python3 .opencode/skills/open-tor/scripts/setup.py *", "effect": "allow" },
+    { "action": "shell", "resource": "python3 .opencode/skills/telegram-search/scripts/tgsearch.py *", "effect": "allow" },
+    { "action": "shell", "resource": "curl http://127.0.0.1:8888/*", "effect": "allow" },
+
+    // Privileged or infrastructure-changing commands always prompt.
+    { "action": "shell", "resource": "sudo *", "effect": "ask" },
+    { "action": "shell", "resource": "docker *", "effect": "ask" }
+  ]
+}

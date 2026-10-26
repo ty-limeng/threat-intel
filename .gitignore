@@ -1,0 +1,45 @@
+# ── Secrets ──────────────────────────────────────────────────────────────
+# Local Tor control password (tools/searxng) and OpenTor client config.
+.env
+*.env
+!.env.example
+
+# ── Runtime data (created by docker compose, machine-specific) ───────────
+tools/searxng/core-data/
+tools/searxng/valkey-data/
+tools/searxng/tor-data/
+
+# ── Python ──────────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# ── Caches / databases ──────────────────────────────────────────────────
+*.db
+*.db-wal
+*.db-shm
+database/*.db
+database/*.db-*
+.opentor/
+
+# ── OS / editor ─────────────────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.idea/
+.vscode/
+
+# ── Scratch ─────────────────────────────────────────────────────────────
+/tmp/
+*.log
+
+# ── Case material ───────────────────────────────────────────────────────
+# Breach artefacts, victim claims and saved forum pages stay local only.
+# Reports can be published selectively by force-adding a file.
+investigations/
+
+# ── Local ops notes ─────────────────────────────────────────────────────
+# Machine-specific commit/push steps, not part of the published pipeline.
+INSTRUCTION.md

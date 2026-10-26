@@ -1,0 +1,85 @@
+# Read the documentation before using the `docker-compose.yml` file:
+# https://docs.searxng.org/admin/installation-docker.html
+#
+# All outgoing SearXNG traffic (engine queries) is routed through the local
+# `tor` service via SOCKS5 — see core-config/settings.yml `outgoing.proxies`.
+
+name: searxng
+
+services:
+  core:
+    container_name: searxng-core
+    image: searxng/searxng:latest
+    restart: unless-stopped
+    networks:
+      - searxng-net
+    ports:
+      - "127.0.0.1:8888:8080"
+    env_file: ./.env
+    volumes:
+      - ./core-config/:/etc/searxng:rw
+      - ./core-data:/var/cache/searxng:rw
+    depends_on:
+      tor:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+    mem_limit: 384m
+    cpus: "1.5"
+    environment:
+      - GRANIAN_WORKERS=2
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8080/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  valkey:
+    container_name: searxng-valkey
+    image: docker.io/valkey/valkey:9-alpine
+    command: valkey-server --save 30 1 --loglevel warning
+    restart: unless-stopped
+    networks:
+      - searxng-net
+    volumes:
+      - ./valkey-data:/data:rw
+    mem_limit: 64m
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  tor:
+    container_name: searxng-tor
+    image: dperson/torproxy
+    restart: unless-stopped
+    networks:
+      - searxng-net
+    # Shared Tor instance: SearXNG reaches it as socks5h://searxng-tor:9050 on
+    # the internal network, while OpenTor on the host uses 127.0.0.1:9050.
+    # Both are bound to localhost only — never expose these publicly.
+    ports:
+      - "127.0.0.1:9050:9050"
+      - "127.0.0.1:9051:9051"
+    # dperson/torproxy reads PASSWORD= and writes HashedControlPassword into torrc,
+    # which lets OpenTor authenticate on :9051 (TOR_CONTROL_PASSWORD in its .env).
+    environment:
+      - PASSWORD=${TOR_PASSWORD:?TOR_PASSWORD missing — see .env}
+    volumes:
+      - ./tor-data:/var/lib/tor:rw
+    mem_limit: 128m
+    healthcheck:
+      # Tor bootstrap on this network is slow (several minutes to first circuit);
+      # the probe gets a generous timeout so a warming circuit is not marked failed.
+      test: ["CMD", "curl", "-x", "socks5h://localhost:9050", "-s", "--max-time", "25", "https://check.torproject.org/api/ip"]
+      interval: 30s
+      timeout: 30s
+      retries: 5
+      start_period: 300s
+
+networks:
+  searxng-net:
+    driver: bridge

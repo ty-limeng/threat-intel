@@ -1,0 +1,124 @@
+# Threat Intelligence Pipeline
+
+An OpenCode-based OSINT / threat-intelligence workspace: clearnet search through a self-hosted
+SearXNG instance, dark-web access through a containerised Tor, and public-Telegram OSINT — with
+every investigation written up under a fixed evidence-labelling standard.
+
+Investigations live in [`investigations/`](investigations/); the tooling that produces them lives in
+`.opencode/skills/` and `tools/`.
+
+## Architecture
+
+```
+                    ┌──────────────────────────────────────────┐
+  OpenCode agent ──▶│ skills/telegram-search → Lyzem / SearXNG │
+                    │ skills/open-tor        → Tor (SOCKS5)    │
+                    └────────────┬─────────────────────────────┘
+                                 │
+              ┌──────────────────┴───────────────────┐
+              ▼                                      ▼
+   SearXNG stack (docker)                  Tor network (.onion)
+   ┌──────────────┬──────────────┐
+   │ searxng-core │ searxng-tor  │◀── also the shared Tor for OpenTor
+   │ :8888        │ :9050/:9051  │
+   │ searxng-valkey (cache)      │
+   └─────────────────────────────┘
+```
+
+One Tor instance serves both tools: SearXNG reaches it internally as `socks5h://searxng-tor:9050`,
+while OpenTor on the host uses the published `127.0.0.1:9050` (SOCKS) and `127.0.0.1:9051` (control).
+All published ports bind to localhost only.
+
+## Components
+
+| Path | Role |
+|---|---|
+| `.opencode/skills/open-tor/` | Vendored [OpenTor](https://github.com/vichhka-git/OpenTor) (MIT) — Tor transport, 12 dark-web search engines, crawl, IOC extraction |
+| `.opencode/skills/telegram-search/` | Public-Telegram OSINT — Lyzem search, SearXNG `site:t.me` dork, channel preview monitor |
+| `tools/searxng/` | Self-hosted SearXNG (core + valkey + tor), JSON API on `127.0.0.1:8888` |
+| `investigations/` | Case reports, evidence and inputs — **gitignored**, kept local only |
+| `AGENTS.md` | Operating rules for the agent (workflow, reporting standard, tool notes) |
+| `opencode.jsonc` | Permissions: skill/shell allow-list, `sudo`/`docker` require approval |
+
+## Setup
+
+```bash
+# 1. Python deps for OpenTor (this image has no ensurepip, so user-site install)
+python3 -m pip install --user --break-system-packages \
+  -r .opencode/skills/open-tor/requirements.txt
+
+# 2. Local secrets (never committed)
+printf 'TOR_PASSWORD=%s\n' "$(python3 -c 'import secrets;print(secrets.token_hex(16))')" \
+  > tools/searxng/.env
+cat > .opencode/skills/open-tor/.env <<EOF
+TOR_SOCKS_HOST=127.0.0.1
+TOR_SOCKS_PORT=9050
+TOR_CONTROL_HOST=127.0.0.1
+TOR_CONTROL_PORT=9051
+TOR_CONTROL_PASSWORD=$(grep -oP 'TOR_PASSWORD=\K.*' tools/searxng/.env)
+TOR_TIMEOUT=45
+EOF
+chmod 600 tools/searxng/.env .opencode/skills/open-tor/.env
+
+# 3. Start the stack (first Tor bootstrap can take 2-5 min)
+cd tools/searxng && docker compose up -d
+```
+
+## Usage
+
+```bash
+# Clearnet search (JSON, through Tor)
+curl "http://127.0.0.1:8888/search?q=QUERY&format=json"
+
+# Tor / dark web
+python3 .opencode/skills/open-tor/scripts/opentor.py check
+python3 .opencode/skills/open-tor/scripts/opentor.py search "actor" --mode threat_intel --max 20
+python3 .opencode/skills/open-tor/scripts/opentor.py fetch "http://example.onion" --json
+python3 .opencode/skills/open-tor/scripts/opentor.py renew
+
+# Public Telegram
+python3 .opencode/skills/telegram-search/scripts/tgsearch.py search "actor"
+python3 .opencode/skills/telegram-search/scripts/tgsearch.py monitor redpacketsecurity --limit 50
+```
+
+## Reporting standard
+
+Every assertion in a report is labelled:
+
+- `✓ Observed` — seen directly (raw listing / page / file)
+- `⚡ Inferred` — deduced from naming, context or domain knowledge
+- `❓ Uncertain` — not verified (inaccessible, truncated, beyond crawl depth)
+- `🤖 AI Analysis` — synthesis across multiple sources
+
+Raw data is reported before interpretation. Leak-site and attacker claims stay `❓ Uncertain` until
+independently fetched and checked. A finding is never silently revised — the original, the new
+evidence, and what changed are all stated.
+
+## Operational notes
+
+- After restarting the `searxng-tor` container, allow ~10–15 s before querying: SearXNG's connection
+  pool needs to re-establish, and immediate requests return 0 results.
+- `duckduckgo: 403` and `google cse: suspended_time` in `docker logs searxng-core` are normal
+  per-engine rate limits on Tor exit nodes — other engines still return results.
+- Tor bootstrap on some networks is slow. The compose healthcheck allows 300 s before gating
+  `searxng-core`.
+- `docker compose up -d tor` recreates only Tor; the control password is injected from
+  `tools/searxng/.env`.
+
+## Security and privacy
+
+- **Never commit `.env`.** It holds the Tor control password. `.gitignore` covers it, but check
+  `git status` before every push.
+- `investigations/` is gitignored by default: breach artefacts, victim claims and saved forum pages
+  stay local. To publish a specific report, force-add it deliberately:
+  `git add -f investigations/<case>/report.md`.
+- Everything here is for lawful research. The Tor tooling reaches public hidden services only; the
+  OpenTor content blacklist is non-disableable.
+- Published ports are localhost-bound. Do not expose `8888`, `9050` or `9051` publicly — SearXNG's
+  limiter is disabled for single-user local use.
+
+## Credits
+
+- [OpenTor](https://github.com/vichhka-git/OpenTor) — MIT, vendored under `.opencode/skills/open-tor/`
+- [SearXNG](https://github.com/searxng/searxng) — AGPL-3.0, run as a container image (not vendored)
+- `dperson/torproxy`, `valkey/valkey` — container images
