@@ -1,13 +1,47 @@
 {
   "_comment": "Search sources for osint-search. 'dorks' are SearXNG site: filters (any site works). 'enabled' defaults to true when omitted. Add a site by appending a dork; no code change needed. Direct parsers (lyzem, ctiwatch) are built in because they need custom HTML parsing.",
   "dorks": [
-    { "name": "telegram", "dork": "site:t.me", "label": "telegago" },
-    { "name": "x", "dork": "site:x.com", "label": "x" },
-    { "name": "pastebin", "dork": "site:pastebin.com", "enabled": false },
-    { "name": "rentry", "dork": "site:rentry.co", "enabled": false },
-    { "name": "github", "dork": "site:github.com", "enabled": false },
-    { "name": "telegra.ph", "dork": "site:telegra.ph", "enabled": false },
-    { "name": "controlc", "dork": "site:controlc.com", "enabled": false },
-    { "name": "doxbin", "dork": "site:doxbin.org", "enabled": false }
+    {
+      "name": "telegram",
+      "dork": "site:t.me",
+      "label": "telegago",
+      "enabled": true
+    },
+    {
+      "name": "x",
+      "dork": "site:x.com",
+      "label": "x",
+      "enabled": true
+    },
+    {
+      "name": "pastebin",
+      "dork": "site:pastebin.com",
+      "enabled": true
+    },
+    {
+      "name": "rentry",
+      "dork": "site:rentry.co",
+      "enabled": true
+    },
+    {
+      "name": "github",
+      "dork": "site:github.com",
+      "enabled": true
+    },
+    {
+      "name": "telegra.ph",
+      "dork": "site:telegra.ph",
+      "enabled": true
+    },
+    {
+      "name": "controlc",
+      "dork": "site:controlc.com",
+      "enabled": true
+    },
+    {
+      "name": "doxbin",
+      "dork": "site:doxbin.org",
+      "enabled": true
+    }
   ]
 }
