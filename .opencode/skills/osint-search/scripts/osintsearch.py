@@ -1,0 +1,490 @@
+#!/usr/bin/env python3
+"""osintsearch.py — lean public-source OSINT: Telegram, X/Twitter, actor profiles.
+
+Backends
+  lyzem     Telegram search, server-rendered HTML, keyless (channels + post permalinks)
+  telegago  Google CSE for Telegram is JS-only -> SearXNG `site:t.me` fallback
+  x         X/Twitter search via SearXNG `site:x.com` (bodies are login-walled;
+            the search index snippet is what you get)
+  ctiwatch  CTIWatch actor profile by handle (`/threats/<handle>`); their keyword
+            search does not work headlessly, so this is an exact lookup
+  monitor   t.me/s/<channel> public preview -> posts, timestamps, permalinks
+
+Stdlib only. No API keys.
+
+Usage
+  python3 osintsearch.py recon "DaOnlySpark"          # clearnet -> then Tor
+  python3 osintsearch.py recon "cadt.edu.kh" --no-tor
+  python3 osintsearch.py search "CADT" --engines lyzem,telegago,x
+  python3 osintsearch.py search "CADT breach" --engines x --time-range month
+  python3 osintsearch.py actor DaOnlySpark
+  python3 osintsearch.py monitor cadt_official --limit 20
+  python3 osintsearch.py engines
+
+Environment
+  SEARXNG_URL     default http://127.0.0.1:8888
+  TG_TOR_PROXY    default socks5h://127.0.0.1:9050 (used only with --tor)
+"""
+
+from __future__ import annotations
+
+import argparse
+import html
+import json
+import os
+import re
+import sys
+import time
+import urllib.parse
+import urllib.request
+import subprocess
+from contextlib import contextmanager
+from pathlib import Path
+import socket
+
+SEARXNG_URL = os.getenv("SEARXNG_URL", "http://127.0.0.1:8888").rstrip("/")
+TOR_PROXY = os.getenv("TG_TOR_PROXY", "socks5h://127.0.0.1:9050")
+UA = (
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+)
+
+
+# ── transport ────────────────────────────────────────────────────────────────
+
+@contextmanager
+def _socks_tunnel(use_tor: bool):
+    """Route socket connections through the SOCKS5 proxy (urllib has no SOCKS support)."""
+    if not use_tor:
+        yield
+        return
+    try:
+        import socks  # PySocks, pulled in by requests[socks]
+    except ImportError:  # pragma: no cover
+        sys.exit("--tor needs PySocks: python3 -m pip install --user --break-system-packages pysocks")
+    parsed = urllib.parse.urlparse(TOR_PROXY)
+    host = parsed.hostname or "127.0.0.1"
+    port = parsed.port or 9050
+
+    def create_connection(address, timeout=None, source_address=None, *a, **kw):
+        s = socks.socksocket()
+        s.set_proxy(socks.SOCKS5, host, port, rdns=True)  # rdns = socks5h
+        if timeout is not None:
+            s.settimeout(timeout)
+        s.connect(address)
+        return s
+
+    original = socket.create_connection
+    socket.create_connection = create_connection
+    try:
+        yield
+    finally:
+        socket.create_connection = original
+
+
+def fetch(url: str, *, use_tor: bool = False, timeout: int = 30,
+          accept: str = "text/html") -> str:
+    req = urllib.request.Request(
+        url, headers={"User-Agent": UA, "Accept": accept, "Accept-Language": "en"}
+    )
+    with _socks_tunnel(use_tor):
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            charset = r.headers.get_content_charset() or "utf-8"
+            return r.read().decode(charset, errors="ignore")
+
+
+def text_of(body: str) -> str:
+    """Visible text only — drops <script>/<style> so React payloads don't leak in."""
+    body = re.sub(r"<script.*?</script>|<style.*?</style>", " ", body, flags=re.S | re.I)
+    return clean(body)
+
+
+def clean(s: str) -> str:
+    s = re.sub(r"<br\s*/?>", " ", s)
+    s = re.sub(r"<[^>]+>", " ", s)
+    return " ".join(html.unescape(s).split())
+
+
+# ── lyzem (Telegram, keyless, server-rendered) ───────────────────────────────
+
+def lyzem(query: str, *, pages: int = 1, per_page: int = 10, filt: str = "all",
+          use_tor: bool = False) -> dict:
+    out, total = [], None
+    for page in range(1, pages + 1):
+        qs = urllib.parse.urlencode(
+            {"q": query, "f": filt, "l": "", "p": page, "per-page": per_page}
+        )
+        body = fetch(f"https://lyzem.com/search?{qs}", use_tor=use_tor)
+        if total is None:
+            m = re.search(r"([\d,]+)\s*results", body)
+            total = int(m.group(1).replace(",", "")) if m else None
+        for block in re.split(r'<li class="search-result">', body)[1:]:
+            kind = re.search(r'search-result-type-wrapper[^>]*title="([^"]+)"', block)
+            title = re.search(
+                r'search-result-title[^>]*>\s*<a href="([^"]+)"[^>]*>(.*?)</a>', block, re.S
+            )
+            descr = re.search(r'search-result-descr[^>]*>(.*?)</p>', block, re.S)
+            if not title:
+                continue
+            out.append(
+                {
+                    "engine": "lyzem",
+                    "type": (kind.group(1).strip() if kind else ""),
+                    "name": clean(title.group(2)),
+                    "url": title.group(1),
+                    "snippet": clean(descr.group(1))[:300] if descr else "",
+                }
+            )
+        time.sleep(1.0 if page < pages else 0)
+    return {"engine": "lyzem", "status": "ok", "total": total, "results": out}
+
+
+# ── searxng dork (used by telegago and x) ────────────────────────────────────
+
+def searxng_dork(query: str, *, site: str | None = "t.me", limit: int = 20,
+                 time_range: str | None = None) -> dict:
+    q = f"site:{site} {query}" if site else query
+    url = f"{SEARXNG_URL}/search?format=json&q={urllib.parse.quote(q)}"
+    if time_range:
+        url += f"&time_range={time_range}"
+    engine = {None: "web", "t.me": "telegago", "x.com": "x"}.get(site, site)
+    try:
+        d = json.loads(fetch(url, accept="application/json", timeout=90))
+    except Exception as e:  # noqa: BLE001
+        return {"engine": engine, "status": f"unavailable ({e})", "results": []}
+    res = []
+    for r in d.get("results", [])[:limit]:
+        res.append(
+            {
+                "engine": engine,
+                "type": {None: "web", "t.me": "post/channel", "x.com": "tweet"}.get(site, "web"),
+                "name": (r.get("title") or "").strip()[:160],
+                "url": r.get("url", ""),
+                "snippet": (r.get("content") or "").strip()[:300],
+                "date": (r.get("publishedDate") or r.get("pubdate") or ""),
+                "via": r.get("engine", ""),
+            }
+        )
+    return {"engine": engine, "status": "ok (via searxng)", "results": res}
+
+
+# ── ctiwatch actor profile (exact handle lookup) ─────────────────────────────
+
+def ctiwatch(handle: str, *, use_tor: bool = False) -> dict:
+    slug = handle.strip().lstrip("@").replace(" ", "-")
+    url = f"https://ctiwatch.com/threats/{urllib.parse.quote(slug)}"
+    try:
+        body = fetch(url, use_tor=use_tor, timeout=40)
+    except Exception as e:  # noqa: BLE001
+        return {"engine": "ctiwatch", "status": f"error ({e})", "results": []}
+    text = text_of(body)
+    if "threat actor" not in text.lower() and "not found" in text.lower():
+        return {"engine": "ctiwatch", "status": "not found", "results": []}
+
+    def grab(pattern: str) -> str:
+        m = re.search(pattern, text, re.I)
+        return m.group(1).strip() if m else ""
+
+    # The heading appears twice (nav + body); the body copy follows the last one.
+    profile = ""
+    idx = text.lower().rfind("intelligence profile")
+    if idx != -1:
+        seg = text[idx + len("Intelligence Profile"):]
+        m = re.search(r"(.*?)(?:Threat Analysis|Reports|External References)",
+                      seg, re.I | re.S)
+        if m:
+            profile = m.group(1).strip()
+    severity = grab(r"THREAT ACTOR.{0,40}?(CRITICAL|HIGH|MEDIUM|LOW)")
+    last_seen = grab(r"Last seen\s*:?\s*([A-Z][a-z]{2} \d{1,2}, \d{4})")
+    motivation = grab(r"(FINANCIAL|ESPIONAGE|HACKTIVISM|UNKNOWN)")
+
+    return {
+        "engine": "ctiwatch",
+        "status": "ok" if profile or severity else "page fetched, no profile parsed",
+        "results": [
+            {
+                "engine": "ctiwatch",
+                "type": "actor",
+                "name": slug,
+                "url": url,
+                "snippet": profile[:400],
+                "severity": severity,
+                "motivation": motivation,
+                "date": last_seen,
+            }
+        ] if (profile or severity) else [],
+    }
+
+
+# ── channel monitor (keyless public preview) ─────────────────────────────────
+
+def monitor(channel: str, *, limit: int = 20, use_tor: bool = False) -> dict:
+    channel = channel.strip().lstrip("@").rstrip("/").split("/")[-1]
+    body = fetch(f"https://t.me/s/{channel}", use_tor=use_tor, timeout=40)
+    if "tgme_channel_info" not in body and "tgme_widget_message" not in body:
+        return {"engine": "monitor", "status": f"not previewable: @{channel}", "results": []}
+    posts = []
+    for blk in re.split(r'class="tgme_widget_message\b', body)[1:]:
+        pid = re.search(r'data-post="([^"]+)"', blk)
+        txt = re.search(r'js-message_text[^>]*>(.*?)</div>', blk, re.S)
+        tm = re.search(r'<time[^>]*datetime="([^"]+)"', blk)
+        if not pid:
+            continue
+        posts.append(
+            {
+                "engine": "monitor",
+                "type": "post",
+                "name": f"@{channel}",
+                "url": f"https://t.me/{pid.group(1)}",
+                "snippet": clean(txt.group(1))[:400] if txt else "",
+                "date": tm.group(1) if tm else "",
+            }
+        )
+    return {"engine": "monitor", "status": "ok", "results": posts[-limit:]}
+
+
+# ── two-phase recon: clearnet first, then Tor ───────────────────────────────
+
+def _repo_root() -> Path:
+    # .../threat-intel/.opencode/skills/osint-search/scripts/osintsearch.py
+    return Path(__file__).resolve().parents[4]
+
+
+def phase_tor(query: str, *, mode: str = "threat_intel", limit: int = 10,
+              timeout: int = 300) -> dict:
+    """Phase 2 — dark web via the vendored OpenTor skill (Tor SOCKS)."""
+    script = _repo_root() / ".opencode/skills/open-tor/scripts/opentor.py"
+    if not script.exists():
+        return {"engine": "tor", "status": "open-tor not installed", "results": []}
+    cmd = [sys.executable, str(script), "search", query,
+           "--mode", mode, "--max", str(limit), "--json"]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return {"engine": "tor", "status": f"timeout after {timeout}s", "results": []}
+    if proc.returncode != 0:
+        return {"engine": "tor", "status": f"error rc={proc.returncode}", "results": []}
+    # opentor prints a progress line ("Searching 12 dark web engines ...") before the JSON,
+    # so parse from the first line beginning with '{'.
+    raw = proc.stdout
+    start = raw.find("\n{")
+    if start != -1:
+        raw = raw[start + 1:]
+    try:
+        d = json.loads(raw[raw.find("{"):])
+    except Exception:  # noqa: BLE001
+        return {"engine": "tor", "status": "unparseable output", "results": []}
+    res = [
+        {
+            "engine": "tor:" + (r.get("engine") or "?"),
+            "type": "onion",
+            "name": (r.get("title") or "").strip()[:160],
+            "url": r.get("url", ""),
+            "snippet": (r.get("snippet") or r.get("content") or "").strip()[:300],
+            "date": "",
+            "confidence": r.get("confidence"),
+        }
+        for r in d.get("results", [])
+    ]
+    used = d.get("engines_used") or []
+    return {
+        "engine": "tor",
+        "status": f"ok ({d.get('search_time_s', '?')}s, {len(used)} engines)",
+        "results": res,
+    }
+
+
+def recon(target: str, *, mode: str = "threat_intel", limit: int = 10,
+          time_range: str | None = None, use_tor: bool = False,
+          run_tor: bool = True, use_lyzem: bool = True,
+          tor_timeout: int = 300) -> list[dict]:
+    """Phase 1 clearnet (SearXNG web + X + Telegram, Lyzem, CTIWatch), then phase 2 Tor."""
+    clearnet: list[dict] = []
+    clearnet.append(searxng_dork(target, site=None, limit=limit, time_range=time_range))
+    clearnet.append(searxng_dork(target, site="x.com", limit=limit, time_range=time_range))
+    clearnet.append(searxng_dork(target, site="t.me", limit=limit, time_range=time_range))
+    if use_lyzem:
+        clearnet.append(lyzem(target, per_page=10, use_tor=use_tor))
+    if " " not in target.strip():  # a handle, not a phrase
+        clearnet.append(ctiwatch(target, use_tor=use_tor))
+    for b in clearnet:
+        b["results"] = dedupe(b.get("results", []))
+
+    blocks = [{"phase": "1-clearnet", "blocks": clearnet}]
+    if run_tor:
+        blocks.append({"phase": "2-tor",
+                       "blocks": [phase_tor(target, mode=mode, limit=limit,
+                                            timeout=tor_timeout)]})
+    return blocks
+
+
+def emit_recon(phases: list[dict], *, as_json: bool, target: str) -> None:
+    if as_json:
+        print(json.dumps({"target": target, "phases": phases}, indent=2, ensure_ascii=False))
+        return
+    for ph in phases:
+        print(f"\n{'=' * 62}\nPHASE {ph['phase']}\n{'=' * 62}")
+        emit(ph["blocks"], as_json=False, title=target)
+
+
+# ── safety filter ────────────────────────────────────────────────────────────
+# Narrow, advertising-specific patterns. The dark-web search engines return CSAM
+# ad listings among their floor-score noise; neither the search nor the fetch layer
+# removes them, so they are dropped here and counted instead of printed.
+CSAM_DENY = (
+    "only kids", "babytube", "cp platform", "child porn", "childporn",
+    "pedophil", "preteen", "lolicon",
+)
+
+
+def is_blocked(r: dict) -> bool:
+    blob = f"{r.get('name', '')} {r.get('snippet', '')}".lower()
+    return any(p in blob for p in CSAM_DENY)
+
+
+# ── output ───────────────────────────────────────────────────────────────────
+
+def dedupe(results: list[dict]) -> list[dict]:
+    seen, out = set(), []
+    for r in results:
+        key = r.get("url", "")
+        if key and key in seen:
+            continue
+        seen.add(key)
+        out.append(r)
+    return out
+
+
+def emit(blocks: list[dict], *, as_json: bool, title: str) -> None:
+    for b in blocks:
+        kept, dropped = [], 0
+        for r in b.get("results", []):
+            if is_blocked(r):
+                dropped += 1
+                continue
+            kept.append(r)
+        b["results"] = kept
+        if dropped:
+            b["status"] = f"{b['status']} (filtered {dropped} unsafe result(s))"
+
+    if as_json:
+        print(json.dumps({"query": title, "engines": blocks}, indent=2, ensure_ascii=False))
+        return
+    for b in blocks:
+        n = len(b.get("results", []))
+        print(f"\n[{b['engine']}] status={b['status']}"
+              + (f" total={b['total']}" if b.get("total") is not None else "")
+              + f" shown={n}")
+        for r in b.get("results", []):
+            extra = f" · {r['date']}" if r.get("date") else ""
+            kind = f"({r['type']}) " if r.get("type") else ""
+            tags = "".join(
+                f" [{v}]" for k, v in (("severity", r.get("severity")),
+                                       ("motivation", r.get("motivation"))) if v
+            )
+            print(f"  - {kind}{r['name'][:70]}{tags}{extra}")
+            print(f"    {r['url']}")
+            if r.get("snippet"):
+                print(f"    {r['snippet'][:150]}")
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(
+        description="Lean public-source OSINT (Telegram, X, CTIWatch actor profiles)")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    s = sub.add_parser("search", help="search Telegram (lyzem/telegago) or X (x)")
+    s.add_argument("query")
+    s.add_argument("--engines", default="lyzem,telegago,x",
+                   help="comma-separated: lyzem,telegago,x (all three by default)")
+    s.add_argument("--pages", type=int, default=1)
+    s.add_argument("--per-page", type=int, default=10)
+    s.add_argument("--filter", default="all", help="lyzem filter: all|channels|groups|bots")
+    s.add_argument("--limit", type=int, default=20)
+    s.add_argument("--time-range", choices=["day", "week", "month", "year"],
+                   help="date filter, applied to the searxng path (telegago/x)")
+    s.add_argument("--json", action="store_true")
+    s.add_argument("--tor", action="store_true", help="route through TG_TOR_PROXY")
+
+    a = sub.add_parser("actor", help="CTIWatch actor profile by handle")
+    a.add_argument("handle")
+    a.add_argument("--json", action="store_true")
+    a.add_argument("--tor", action="store_true")
+
+    m = sub.add_parser("monitor", help="read a public channel preview (t.me/s/...)")
+    m.add_argument("channel")
+    m.add_argument("--limit", type=int, default=20)
+    m.add_argument("--json", action="store_true")
+    m.add_argument("--tor", action="store_true")
+
+    r = sub.add_parser("recon", help="two-phase workflow: clearnet (SearXNG) then Tor")
+    r.add_argument("target", help="actor handle, domain, or phrase")
+    r.add_argument("--mode", default="threat_intel",
+                   choices=["threat_intel", "ransomware", "personal_identity", "corporate"])
+    r.add_argument("--limit", type=int, default=10)
+    r.add_argument("--time-range", choices=["day", "week", "month", "year"])
+    r.add_argument("--no-tor", action="store_true", help="skip phase 2 (dark web)")
+    r.add_argument("--no-lyzem", action="store_true", help="skip Lyzem in phase 1")
+    r.add_argument("--tor-timeout", type=int, default=300)
+    r.add_argument("--json", action="store_true")
+    r.add_argument("--tor", action="store_true", help="route phase-1 direct fetches via Tor")
+
+    sub.add_parser("engines", help="show backend status")
+
+    a_args = ap.parse_args()
+
+    if a_args.cmd == "engines":
+        print(f"searxng    {SEARXNG_URL}  (telegago + x fallback)")
+        print(f"lyzem      keyless, server-rendered  -> ok")
+        print(f"x          via searxng site:x.com    -> ok (snippets only, bodies login-walled)")
+        print(f"ctiwatch   exact /threats/<handle>   -> ok (keyword search not usable)")
+        print(f"monitor    keyless public previews   -> ok")
+        print(f"tor        on for --tor")
+        return 0
+
+    if a_args.cmd == "recon":
+        phases = recon(
+            a_args.target, mode=a_args.mode, limit=a_args.limit,
+            time_range=a_args.time_range, use_tor=a_args.tor,
+            run_tor=not a_args.no_tor, use_lyzem=not a_args.no_lyzem,
+            tor_timeout=a_args.tor_timeout,
+        )
+        emit_recon(phases, as_json=a_args.json, target=a_args.target)
+        return 0
+
+    if a_args.cmd == "actor":
+        emit([ctiwatch(a_args.handle, use_tor=a_args.tor)],
+             as_json=a_args.json, title=a_args.handle)
+        return 0
+
+    if a_args.cmd == "monitor":
+        emit([monitor(a_args.channel, limit=a_args.limit, use_tor=a_args.tor)],
+             as_json=a_args.json, title=f"@{a_args.channel}")
+        return 0
+
+    wanted = [e.strip() for e in a_args.engines.split(",") if e.strip()]
+    unknown = [e for e in wanted if e not in ("lyzem", "telegago", "x")]
+    if unknown:
+        print(f"unknown engine(s) ignored: {', '.join(unknown)}", file=sys.stderr)
+    blocks = []
+    if "lyzem" in wanted:
+        blocks.append(lyzem(a_args.query, pages=a_args.pages, per_page=a_args.per_page,
+                            filt=a_args.filter, use_tor=a_args.tor))
+    if "telegago" in wanted:
+        blocks.append(searxng_dork(a_args.query, site="t.me",
+                                   limit=a_args.limit, time_range=a_args.time_range))
+    if "x" in wanted:
+        blocks.append(searxng_dork(a_args.query, site="x.com",
+                                   limit=a_args.limit, time_range=a_args.time_range))
+
+    for b in blocks:
+        b["results"] = dedupe(b.get("results", []))
+    emit(blocks, as_json=a_args.json, title=a_args.query)
+    if "telegago" in wanted or "x" in wanted:
+        print("\nnote: telegago/x results come from the SearXNG index, not the native search.",
+              file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

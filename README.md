@@ -11,7 +11,7 @@ Investigations live in [`investigations/`](investigations/); the tooling that pr
 
 ```
                     ┌──────────────────────────────────────────┐
-  OpenCode agent ──▶│ skills/telegram-search → Lyzem / SearXNG │
+  OpenCode agent ──▶│ skills/osint-search   → Telegram / X / CTI │
                     │ skills/open-tor        → Tor (SOCKS5)    │
                     └────────────┬─────────────────────────────┘
                                  │
@@ -34,7 +34,7 @@ All published ports bind to localhost only.
 | Path | Role |
 |---|---|
 | `.opencode/skills/open-tor/` | Vendored [OpenTor](https://github.com/vichhka-git/OpenTor) (MIT) — Tor transport, 12 dark-web search engines, crawl, IOC extraction |
-| `.opencode/skills/telegram-search/` | Public-Telegram OSINT — Lyzem search, SearXNG `site:t.me` dork, channel preview monitor |
+| `.opencode/skills/osint-search/` | Public-source OSINT — Lyzem + SearXNG `site:t.me`/`site:x.com` dorks, CTIWatch actor lookup, channel preview monitor |
 | `tools/searxng/` | Self-hosted SearXNG (core + valkey + tor), JSON API on `127.0.0.1:8888` |
 | `investigations/` | Case reports, evidence and inputs — **gitignored**, kept local only |
 | `AGENTS.md` | Operating rules for the agent (workflow, reporting standard, tool notes) |
@@ -77,8 +77,10 @@ python3 .opencode/skills/open-tor/scripts/opentor.py fetch "http://example.onion
 python3 .opencode/skills/open-tor/scripts/opentor.py renew
 
 # Public Telegram
-python3 .opencode/skills/telegram-search/scripts/tgsearch.py search "actor"
-python3 .opencode/skills/telegram-search/scripts/tgsearch.py monitor redpacketsecurity --limit 50
+python3 .opencode/skills/osint-search/scripts/osintsearch.py recon "actor or domain"   # clearnet -> Tor
+python3 .opencode/skills/osint-search/scripts/osintsearch.py search "actor" --engines lyzem,telegago,x
+python3 .opencode/skills/osint-search/scripts/osintsearch.py actor DaOnlySpark
+python3 .opencode/skills/osint-search/scripts/osintsearch.py monitor redpacketsecurity --limit 50
 ```
 
 ## Reporting standard

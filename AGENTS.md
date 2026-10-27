@@ -14,7 +14,7 @@ No application code exists yet beyond the vendored OpenTor tool — this repo is
 ## OpenCode setup
 
 - This `AGENTS.md` is the project instruction file. OpenCode does **not** read `CLAUDE.md`.
-- Two skills are registered at `.opencode/skills/`: OpenTor (ID: `open-tor`, Tor transport — load with `@open-tor`) and Telegram Search (ID: `telegram-search`, public-Telegram OSINT — load with `@telegram-search`). OpenCode advertises both automatically.
+- Two skills are registered at `.opencode/skills/`: OpenTor (ID: `open-tor`, Tor transport — load with `@open-tor`) and OSINT Search (ID: `osint-search`, public Telegram + X + actor profiles — load with `@osint-search`). OpenCode advertises both automatically.
 - `opencode.jsonc` allows the OpenTor entry points but requires approval for `sudo` and `docker` commands. Do not broaden those rules without a reason.
 - Skills are discovered from `.opencode/skills/`; do not move `open-tor` out of that directory or its `scripts/…` relative paths will break.
 
@@ -80,19 +80,31 @@ Raw data is reported before interpretation (raw value → formatted value → la
 
 OpenTor has a non-disableable content blacklist (CSAM/illegal content). Tor itself now runs as the `searxng-tor` container, so no sudo is needed to start it; sudo is only needed for host-level installs. Always ask the user for a password rather than assuming access; never retry a permission-denied command without asking first.
 
-## Telegram OSINT — Telegram Search (`.opencode/skills/telegram-search/`)
+## Public-source OSINT — OSINT Search (`.opencode/skills/osint-search/`)
 
-Lean, keyless, stdlib-only. Two files (`SKILL.md` + `scripts/tgsearch.py`), no third-party bundle. For actor/leak channels, ransomware victim feeds, and corroborating leak-site claims.
+Lean, keyless, stdlib-only. Two files (`SKILL.md` + `scripts/osintsearch.py`), no third-party bundle. For actor/leak channels, ransomware victim feeds, and corroborating leak-site claims.
+
+The two-phase runner enforces the clearnet-then-Tor rule in one command:
 
 ```bash
-python3 .opencode/skills/telegram-search/scripts/tgsearch.py search "actor or domain"
-python3 .opencode/skills/telegram-search/scripts/tgsearch.py monitor redpacketsecurity --limit 50
-python3 .opencode/skills/telegram-search/scripts/tgsearch.py engines
+python3 .opencode/skills/osint-search/scripts/osintsearch.py recon "actor or domain"
+python3 .opencode/skills/osint-search/scripts/osintsearch.py recon "target" --no-tor   # clearnet only
+```
+
+Or query sources individually:
+
+```bash
+python3 .opencode/skills/osint-search/scripts/osintsearch.py search "actor or domain" --engines lyzem,telegago,x
+python3 .opencode/skills/osint-search/scripts/osintsearch.py actor DaOnlySpark
+python3 .opencode/skills/osint-search/scripts/osintsearch.py monitor redpacketsecurity --limit 50
+python3 .opencode/skills/osint-search/scripts/osintsearch.py engines
 ```
 
 Backend reality (do not overstate it in reports):
 - **Lyzem** — keyless, server-rendered; returns channels, groups, bots **and post permalinks** with snippets.
 - **Telegago** — a Google CSE that renders client-side only; implemented as a SearXNG `site:t.me` dork, not the CSE itself. `--time-range` narrows it by date.
+- **X** — `x.com/search` is login-walled; searched via a SearXNG `site:x.com` dork. Returns permalinks + index snippets, not tweet bodies.
+- **CTIWatch** — actor profiles at `/threats/<handle>`; keyword search does not work headlessly, so `actor` is an exact lookup.
 - **monitor** — `t.me/s/<channel>` public previews, keyless, with timestamps.
 
 Rules: public surface only (no joining, no private groups, no member lists); a post is `✓ Observed` only after `monitor` returns the post itself — an index snippet alone is `❓ Uncertain`; Telegram names collide constantly, so require a second independent signal (victim, wallet, onion, domain) before linking an actor. Use `--tor` to route through the shared Tor container.
