@@ -91,10 +91,13 @@ python3 .opencode/skills/osint-search/scripts/osintsearch.py recon "actor or dom
 python3 .opencode/skills/osint-search/scripts/osintsearch.py recon "target" --no-tor   # clearnet only
 ```
 
+Phase 1 results are then enriched with `curl` (top hits only, round-robin across sources) so the
+agent reads page content instead of index snippets; `--fetch N` sets the cap, `--fetch 0` disables.
+
 Or query sources individually:
 
 ```bash
-python3 .opencode/skills/osint-search/scripts/osintsearch.py search "actor or domain" --engines lyzem,telegago,x
+python3 .opencode/skills/osint-search/scripts/osintsearch.py search "actor or domain" --engines lyzem,telegago,x --fetch 4
 python3 .opencode/skills/osint-search/scripts/osintsearch.py actor DaOnlySpark
 python3 .opencode/skills/osint-search/scripts/osintsearch.py monitor redpacketsecurity --limit 50
 python3 .opencode/skills/osint-search/scripts/osintsearch.py engines
@@ -105,6 +108,7 @@ Backend reality (do not overstate it in reports):
 - **Telegago** — a Google CSE that renders client-side only; implemented as a SearXNG `site:t.me` dork, not the CSE itself. `--time-range` narrows it by date.
 - **X** — `x.com/search` is login-walled; searched via a SearXNG `site:x.com` dork. Returns permalinks + index snippets, not tweet bodies.
 - **CTIWatch** — actor profiles at `/threats/<handle>`; keyword search does not work headlessly, so `actor` is an exact lookup.
+- **curl** — fetches the top result pages (title + ~700-char excerpt). Skips `.onion`, login-walled hosts and CSAM-denylisted hits; 15 s per URL, 3 MB cap. A 200 does not imply the content is complete — paywalls and JS-only pages return shells.
 - **monitor** — `t.me/s/<channel>` public previews, keyless, with timestamps.
 
 Rules: public surface only (no joining, no private groups, no member lists); a post is `✓ Observed` only after `monitor` returns the post itself — an index snippet alone is `❓ Uncertain`; Telegram names collide constantly, so require a second independent signal (victim, wallet, onion, domain) before linking an actor. Use `--tor` to route through the shared Tor container.

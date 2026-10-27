@@ -38,6 +38,7 @@ import time
 import urllib.parse
 import urllib.request
 import subprocess
+import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 import socket
@@ -243,6 +244,108 @@ def monitor(channel: str, *, limit: int = 20, use_tor: bool = False) -> dict:
     return {"engine": "monitor", "status": "ok", "results": posts[-limit:]}
 
 
+# ── curl enrichment: pull the pages SearXNG pointed at ──────────────────────
+
+LOGIN_WALLED = ("x.com", "twitter.com", "facebook.com", "instagram.com", "linkedin.com")
+TEXT_TYPES = ("text/html", "text/plain", "application/json", "text/xml", "application/xml")
+MAX_PAGE_BYTES = 3_000_000
+
+
+def _title_of(body: str) -> str:
+    m = re.search(r"<title[^>]*>(.*?)</title>", body, re.I | re.S)
+    return clean(m.group(1))[:160] if m else ""
+
+
+def _excerpt(body: str, content_type: str, limit: int = 700) -> str:
+    if "html" in content_type or "xml" in content_type:
+        return text_of(body)[:limit]
+    return " ".join(body.split())[:limit]
+
+
+def curl_fetch(url: str, *, timeout: int = 20, use_tor: bool = False) -> dict:
+    """Fetch one result URL with the curl CLI. Returns status + extracted text."""
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in ("http", "https"):
+        return {"status": 0, "error": f"skipped scheme '{parsed.scheme}'"}
+    if parsed.hostname and parsed.hostname.endswith(".onion"):
+        return {"status": 0, "error": "skipped .onion (phase 2 handles Tor)"}
+    if parsed.hostname and any(parsed.hostname.endswith(h) for h in LOGIN_WALLED):
+        return {"status": 0, "error": "skipped login-walled host"}
+
+    with tempfile.NamedTemporaryFile(delete=False, suffix=".page") as tmp:
+        path = tmp.name
+    cmd = [
+        "curl", "-sSL", "--compressed", "--max-time", str(timeout),
+        "--max-filesize", str(MAX_PAGE_BYTES), "-A", UA,
+        "-o", path, "-w", "%{http_code}\t%{content_type}\t%{url_effective}\t%{size_download}",
+    ]
+    if use_tor:
+        cmd += ["-x", TOR_PROXY]
+    cmd.append(url)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout + 10)
+        meta = (proc.stdout or "").strip().split("\t")
+        status = int(meta[0]) if meta and meta[0].isdigit() else 0
+        ctype = meta[1] if len(meta) > 1 else ""
+        final = meta[2] if len(meta) > 2 else url
+        size = int(meta[3]) if len(meta) > 3 and meta[3].isdigit() else 0
+        if status == 0:
+            return {"status": 0, "error": (proc.stderr or "curl failed").strip()[:200]}
+        if not any(t in ctype for t in TEXT_TYPES):
+            return {"status": status, "content_type": ctype, "final_url": final,
+                    "size": size, "error": f"non-text content ({ctype or 'unknown'})"}
+        with open(path, "rb") as fh:
+            body = fh.read().decode("utf-8", errors="ignore")
+        return {"status": status, "content_type": ctype, "final_url": final,
+                "size": size, "title": _title_of(body),
+                "excerpt": _excerpt(body, ctype)}
+    except subprocess.TimeoutExpired:
+        return {"status": 0, "error": f"curl timeout after {timeout}s"}
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
+def enrich(blocks: list[dict], *, count: int = 3, per_block: int = 2,
+           timeout: int = 15, use_tor: bool = False) -> int:
+    """Curl-fetch result pages round-robin across blocks, so every source contributes.
+
+    `count` is a total cap; `per_block` caps how many one block may supply.
+    URLs that are skipped (onion, login-walled, bad scheme) do not consume budget.
+    """
+    if count <= 0:
+        return 0
+    seen: set[str] = set()
+    fetched = 0
+    targets = [b for b in blocks if b.get("engine") != "tor"]
+    taken = {id(b): 0 for b in targets}
+    pos = {id(b): 0 for b in targets}
+
+    for _ in range(per_block):
+        for b in targets:
+            if fetched >= count:
+                return fetched
+            if taken[id(b)] >= per_block:
+                continue
+            results = b.get("results", [])
+            while pos[id(b)] < len(results):
+                r = results[pos[id(b)]]; pos[id(b)] += 1
+                url = r.get("url", "")
+                if not url or url in seen or is_blocked(r):
+                    continue
+                seen.add(url)
+                page = curl_fetch(url, timeout=timeout, use_tor=use_tor)
+                if str(page.get("error", "")).startswith("skipped"):
+                    continue
+                r["page"] = page
+                taken[id(b)] += 1
+                fetched += 1
+                break
+    return fetched
+
+
 # ── two-phase recon: clearnet first, then Tor ───────────────────────────────
 
 def _repo_root() -> Path:
@@ -297,7 +400,8 @@ def phase_tor(query: str, *, mode: str = "threat_intel", limit: int = 10,
 def recon(target: str, *, mode: str = "threat_intel", limit: int = 10,
           time_range: str | None = None, use_tor: bool = False,
           run_tor: bool = True, use_lyzem: bool = True,
-          tor_timeout: int = 300) -> list[dict]:
+          tor_timeout: int = 300, fetch_pages: int = 3,
+          fetch_timeout: int = 15) -> list[dict]:
     """Phase 1 clearnet (SearXNG web + X + Telegram, Lyzem, CTIWatch), then phase 2 Tor."""
     clearnet: list[dict] = []
     clearnet.append(searxng_dork(target, site=None, limit=limit, time_range=time_range))
@@ -309,6 +413,7 @@ def recon(target: str, *, mode: str = "threat_intel", limit: int = 10,
         clearnet.append(ctiwatch(target, use_tor=use_tor))
     for b in clearnet:
         b["results"] = dedupe(b.get("results", []))
+    enrich(clearnet, count=fetch_pages, timeout=fetch_timeout, use_tor=use_tor)
 
     blocks = [{"phase": "1-clearnet", "blocks": clearnet}]
     if run_tor:
@@ -386,6 +491,15 @@ def emit(blocks: list[dict], *, as_json: bool, title: str) -> None:
             print(f"    {r['url']}")
             if r.get("snippet"):
                 print(f"    {r['snippet'][:150]}")
+            page = r.get("page")
+            if page:
+                if page.get("error") and not page.get("excerpt"):
+                    print(f"    ↳ curl: {page['error']}")
+                else:
+                    kb = (page.get("size") or 0) / 1024
+                    print(f"    ↳ curl {page['status']} {page.get('final_url', '')[:80]} ({kb:.0f} KB)")
+                    if page.get("excerpt"):
+                        print(f"      {page['excerpt'][:220]}")
 
 
 def main() -> int:
@@ -403,6 +517,9 @@ def main() -> int:
     s.add_argument("--limit", type=int, default=20)
     s.add_argument("--time-range", choices=["day", "week", "month", "year"],
                    help="date filter, applied to the searxng path (telegago/x)")
+    s.add_argument("--fetch", type=int, default=2, metavar="N",
+                   help="curl-fetch up to N result pages for content (0 = off)")
+    s.add_argument("--fetch-timeout", type=int, default=15)
     s.add_argument("--json", action="store_true")
     s.add_argument("--tor", action="store_true", help="route through TG_TOR_PROXY")
 
@@ -426,6 +543,9 @@ def main() -> int:
     r.add_argument("--no-tor", action="store_true", help="skip phase 2 (dark web)")
     r.add_argument("--no-lyzem", action="store_true", help="skip Lyzem in phase 1")
     r.add_argument("--tor-timeout", type=int, default=300)
+    r.add_argument("--fetch", type=int, default=3, metavar="N",
+                   help="curl-fetch up to N phase-1 result pages (0 = off)")
+    r.add_argument("--fetch-timeout", type=int, default=15)
     r.add_argument("--json", action="store_true")
     r.add_argument("--tor", action="store_true", help="route phase-1 direct fetches via Tor")
 
@@ -447,7 +567,8 @@ def main() -> int:
             a_args.target, mode=a_args.mode, limit=a_args.limit,
             time_range=a_args.time_range, use_tor=a_args.tor,
             run_tor=not a_args.no_tor, use_lyzem=not a_args.no_lyzem,
-            tor_timeout=a_args.tor_timeout,
+            tor_timeout=a_args.tor_timeout, fetch_pages=a_args.fetch,
+            fetch_timeout=a_args.fetch_timeout,
         )
         emit_recon(phases, as_json=a_args.json, target=a_args.target)
         return 0
@@ -479,6 +600,7 @@ def main() -> int:
 
     for b in blocks:
         b["results"] = dedupe(b.get("results", []))
+    enrich(blocks, count=a_args.fetch, timeout=a_args.fetch_timeout, use_tor=a_args.tor)
     emit(blocks, as_json=a_args.json, title=a_args.query)
     if "telegago" in wanted or "x" in wanted:
         print("\nnote: telegago/x results come from the SearXNG index, not the native search.",

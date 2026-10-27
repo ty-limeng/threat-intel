@@ -9,7 +9,7 @@ Lean, keyless public-source OSINT. No account, no API key, stdlib only.
 
 ```
 scripts/osintsearch.py recon   <target>   # phase 1 clearnet, then phase 2 Tor
-scripts/osintsearch.py search  <query>    # Lyzem + Telegago + X (all by default)
+scripts/osintsearch.py search  <query>    # Lyzem + Telegago + X, then curl the top pages
 scripts/osintsearch.py actor   <handle>   # CTIWatch actor profile
 scripts/osintsearch.py monitor <channel>  # public Telegram preview (t.me/s/...)
 scripts/osintsearch.py engines            # which backends are live right now
@@ -24,12 +24,47 @@ scripts/osintsearch.py engines            # which backends are live right now
 | **X** | ⚠️ `x.com/search` redirects to login | implemented as a SearXNG `site:x.com` dork — returns tweet permalinks and **index snippets**, not full bodies |
 | **CTIWatch** | keyless profile pages | `ctiwatch.com/threats/<handle>` — severity, motivation, last-seen, profile prose |
 | **monitor** | keyless, `t.me/s/<channel>` | last ~20 posts with timestamps and permalinks |
+| **curl** | local `curl` binary | pulls the actual page behind a search hit — title + ~700-char excerpt |
 
 Never claim a direct query when a SearXNG fallback ran — say which path produced the result.
 
 **CTIWatch keyword search does not work headlessly**: `/search?q=` answers "No results found" for every term tested (including actors it certainly knows). Only the `/threats/<handle>` pages are usable, so `actor` is an exact-name lookup, not a search.
 
 **X bodies are login-walled.** `x.com/search` returns 307; the syndication and oEmbed endpoints return empty for public tweets. What you get is the search-engine snippet — often enough to identify the claim, never enough to quote a full post. Treat an X snippet as `❓ Uncertain` until the post is opened in a browser.
+
+## Page fetch — SearXNG finds it, curl reads it
+
+Search snippets are truncated and sometimes stale. After the search phase, the top hits are fetched
+with the local `curl` binary so the agent works from page content rather than an index blurb:
+
+```bash
+python3 scripts/osintsearch.py search "CADT Cambodia" --fetch 4
+python3 scripts/osintsearch.py recon "DaOnlySpark" --fetch 3
+python3 scripts/osintsearch.py recon "target" --fetch 0      # snippets only
+```
+
+How the budget works: `--fetch N` is a **total** cap (default 3 for `recon`, 2 for `search`), filled
+**round-robin** across blocks so every source contributes — the first hit from `web`, then `x`, then
+`telegago`, then `lyzem`, up to 2 per block. Skipped URLs (`.onion`, login-walled, non-http) do not
+consume budget.
+
+Each fetched result gains a `page` object in JSON (`status`, `content_type`, `final_url`, `size`,
+`title`, `excerpt`) and prints as:
+
+```
+    ↳ curl 200 https://cadt.edu.kh/ (124 KB)
+      Cambodia Academy of Digital Technology ...
+```
+
+Deliberately **not** fetched: `.onion` (phase 2 owns Tor), `x.com`/`twitter.com`/`facebook.com`/
+`instagram.com`/`linkedin.com` (login-walled), and anything matching the CSAM denylist. Non-text
+content types are reported but not parsed. `--fetch-timeout` defaults to 15 s per URL, and responses
+are capped at 3 MB.
+
+Caveats to carry into a report: a 200 does not mean the content is relevant or complete — paywalls
+and JS-only pages return shells, and `403`/`429` usually mean bot protection, not a dead link.
+Fetched text is `✓ Observed` page content, but any claim *inside* it is still `❓ Uncertain` until
+independently corroborated.
 
 ## Two-phase recon — the default workflow
 
