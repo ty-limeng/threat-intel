@@ -12,8 +12,15 @@ scripts/osintsearch.py recon   <target>   # phase 1 clearnet, then phase 2 Tor
 scripts/osintsearch.py search  <query>    # Lyzem + Telegago + X, then curl the top pages
 scripts/osintsearch.py actor   <handle>   # CTIWatch actor profile
 scripts/osintsearch.py monitor <channel>  # public Telegram preview (t.me/s/...)
+scripts/osintsearch.py sources            # list configured search sources
 scripts/osintsearch.py engines            # which backends are live right now
 ```
+
+## SearXNG is the general index; direct adapters are the exception
+
+SearXNG covers arbitrary sites through `site:` dorks, so most sources need no code. A **direct
+adapter** exists only where that fails: Lyzem has no usable index via SearXNG, and CTIWatch's search
+is client-side. Everything else — Pastebin, rentry, GitHub, telegra.ph, any domain — is a dork.
 
 ## Backends (verified 2026-10-27)
 
@@ -31,6 +38,27 @@ Never claim a direct query when a SearXNG fallback ran — say which path produc
 **CTIWatch keyword search does not work headlessly**: `/search?q=` answers "No results found" for every term tested (including actors it certainly knows). Only the `/threats/<handle>` pages are usable, so `actor` is an exact-name lookup, not a search.
 
 **X bodies are login-walled.** `x.com/search` returns 307; the syndication and oEmbed endpoints return empty for public tweets. What you get is the search-engine snippet — often enough to identify the claim, never enough to quote a full post. Treat an X snippet as `❓ Uncertain` until the post is opened in a browser.
+
+## Adding sources — no code change
+
+`sources.json` (next to this file) lists the dorks. Add an entry, flip `"enabled": true`, and it runs
+in every `recon`:
+
+```json
+{ "name": "pastebin", "dork": "site:pastebin.com", "enabled": true }
+```
+
+For a one-off, pass `--dork` (repeatable). It accepts a config name, a raw `site:` filter, or a bare
+domain:
+
+```bash
+python3 scripts/osintsearch.py search "acme.com" --dork rentry --dork site:telegra.ph
+python3 scripts/osintsearch.py recon  "acme.com" --dork pastebin --no-tor
+python3 scripts/osintsearch.py sources
+```
+
+Runtime `--dork` entries apply to that command only; they are not written back to `sources.json`.
+Direct adapters (`lyzem`, `ctiwatch`) are the only parts that need Python, because they parse HTML.
 
 ## Page fetch — SearXNG finds it, curl reads it
 

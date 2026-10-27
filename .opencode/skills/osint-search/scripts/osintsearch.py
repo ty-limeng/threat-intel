@@ -143,12 +143,13 @@ def lyzem(query: str, *, pages: int = 1, per_page: int = 10, filt: str = "all",
 # ── searxng dork (used by telegago and x) ────────────────────────────────────
 
 def searxng_dork(query: str, *, site: str | None = "t.me", limit: int = 20,
-                 time_range: str | None = None) -> dict:
+                 time_range: str | None = None, engine: str | None = None) -> dict:
     q = f"site:{site} {query}" if site else query
     url = f"{SEARXNG_URL}/search?format=json&q={urllib.parse.quote(q)}"
     if time_range:
         url += f"&time_range={time_range}"
-    engine = {None: "web", "t.me": "telegago", "x.com": "x"}.get(site, site)
+    if engine is None:
+        engine = {None: "web", "t.me": "telegago", "x.com": "x"}.get(site, site)
     try:
         d = json.loads(fetch(url, accept="application/json", timeout=90))
     except Exception as e:  # noqa: BLE001
@@ -242,6 +243,79 @@ def monitor(channel: str, *, limit: int = 20, use_tor: bool = False) -> dict:
             }
         )
     return {"engine": "monitor", "status": "ok", "results": posts[-limit:]}
+
+
+# ── source registry ──────────────────────────────────────────────────────────
+
+SOURCES_FILE = Path(__file__).resolve().parents[1] / "sources.json"
+
+# Direct adapters need custom HTML parsing; everything else is a SearXNG site: dork.
+DIRECT_SOURCES = {"lyzem", "ctiwatch"}
+DEFAULT_DORKS = [
+    {"name": "telegram", "dork": "site:t.me", "label": "telegago", "enabled": True},
+    {"name": "x", "dork": "site:x.com", "label": "x", "enabled": True},
+]
+
+
+def load_dorks() -> list[dict]:
+    """Dorks from sources.json, falling back to the built-in pair."""
+    try:
+        data = json.loads(SOURCES_FILE.read_text())
+    except (OSError, json.JSONDecodeError):
+        return DEFAULT_DORKS
+    out = []
+    for d in data.get("dorks", []):
+        if not isinstance(d, dict) or "dork" not in d:
+            continue
+        out.append({
+            "name": d.get("name") or d["dork"],
+            "dork": d["dork"],
+            "label": d.get("label") or d.get("name") or d["dork"],
+            "enabled": bool(d.get("enabled", True)),
+        })
+    return out or DEFAULT_DORKS
+
+
+def extra_dorks(items: list[str] | None) -> list[dict]:
+    """Only the dorks explicitly requested (config name, site: filter, or bare domain)."""
+    by_name = {d["name"]: d for d in load_dorks()}
+    out = []
+    for item in items or []:
+        item = item.strip()
+        if not item:
+            continue
+        if item in by_name:
+            out.append(by_name[item])
+        elif item.startswith("site:"):
+            out.append({"name": item, "dork": item, "label": item, "enabled": True})
+        else:
+            out.append({"name": item, "dork": f"site:{item}", "label": item, "enabled": True})
+    return out
+
+
+def resolve_dorks(extra: list[str] | None, *, include_disabled: bool = False) -> list[dict]:
+    """Merge configured dorks with --dork arguments (a config name or a raw site: filter)."""
+    configured = load_dorks()
+    by_name = {d["name"]: d for d in configured}
+    if include_disabled:
+        chosen = list(configured)
+    else:
+        chosen = [d for d in configured if d["enabled"]]
+    for item in extra or []:
+        item = item.strip()
+        if not item:
+            continue
+        if item in by_name:
+            if by_name[item] not in chosen:
+                chosen.append(by_name[item])
+            continue
+        if item.startswith("site:"):
+            chosen.append({"name": item, "dork": item, "label": item,
+                           "enabled": True})
+        else:  # bare domain -> site: filter
+            chosen.append({"name": item, "dork": f"site:{item}", "label": item,
+                           "enabled": True})
+    return chosen
 
 
 # ── curl enrichment: pull the pages SearXNG pointed at ──────────────────────
@@ -400,13 +474,16 @@ def phase_tor(query: str, *, mode: str = "threat_intel", limit: int = 10,
 def recon(target: str, *, mode: str = "threat_intel", limit: int = 10,
           time_range: str | None = None, use_tor: bool = False,
           run_tor: bool = True, use_lyzem: bool = True,
-          tor_timeout: int = 300, fetch_pages: int = 3,
-          fetch_timeout: int = 15) -> list[dict]:
+          tor_timeout: int = 300, fetch_pages: int = 10,
+          fetch_timeout: int = 15, dorks: list[str] | None = None) -> list[dict]:
     """Phase 1 clearnet (SearXNG web + X + Telegram, Lyzem, CTIWatch), then phase 2 Tor."""
     clearnet: list[dict] = []
-    clearnet.append(searxng_dork(target, site=None, limit=limit, time_range=time_range))
-    clearnet.append(searxng_dork(target, site="x.com", limit=limit, time_range=time_range))
-    clearnet.append(searxng_dork(target, site="t.me", limit=limit, time_range=time_range))
+    clearnet.append(searxng_dork(target, site=None, limit=limit,
+                                 time_range=time_range, engine="web"))
+    for d in resolve_dorks(dorks):
+        site = d["dork"].removeprefix("site:").strip() or None
+        clearnet.append(searxng_dork(target, site=site, limit=limit,
+                                     time_range=time_range, engine=d["label"]))
     if use_lyzem:
         clearnet.append(lyzem(target, per_page=10, use_tor=use_tor))
     if " " not in target.strip():  # a handle, not a phrase
@@ -517,6 +594,8 @@ def main() -> int:
     s.add_argument("--limit", type=int, default=20)
     s.add_argument("--time-range", choices=["day", "week", "month", "year"],
                    help="date filter, applied to the searxng path (telegago/x)")
+    s.add_argument("--dork", action="append", metavar="SITE",
+                   help="extra site: dork or sources.json name (repeatable)")
     s.add_argument("--fetch", type=int, default=10, metavar="N",
                    help="curl-fetch up to N result pages for content (0 = off)")
     s.add_argument("--fetch-timeout", type=int, default=15)
@@ -543,12 +622,15 @@ def main() -> int:
     r.add_argument("--no-tor", action="store_true", help="skip phase 2 (dark web)")
     r.add_argument("--no-lyzem", action="store_true", help="skip Lyzem in phase 1")
     r.add_argument("--tor-timeout", type=int, default=300)
+    r.add_argument("--dork", action="append", metavar="SITE",
+                   help="extra site: dork or sources.json name (repeatable)")
     r.add_argument("--fetch", type=int, default=10, metavar="N",
                    help="curl-fetch up to N phase-1 result pages (0 = off)")
     r.add_argument("--fetch-timeout", type=int, default=15)
     r.add_argument("--json", action="store_true")
     r.add_argument("--tor", action="store_true", help="route phase-1 direct fetches via Tor")
 
+    sub.add_parser("sources", help="list configured search sources")
     sub.add_parser("engines", help="show backend status")
 
     a_args = ap.parse_args()
@@ -562,13 +644,24 @@ def main() -> int:
         print(f"tor        on for --tor")
         return 0
 
+    if a_args.cmd == "sources":
+        print("built-in direct adapters (custom parsers):")
+        for n in ("lyzem", "ctiwatch"):
+            print(f"  {n:<10} direct")
+        print(f"\nsearxng dorks ({SOURCES_FILE.name}):")
+        for d in load_dorks():
+            state = "on " if d["enabled"] else "off"
+            print(f"  {d['name']:<10} {state}  {d['dork']:<22} label={d['label']}")
+        print("\nadd one without editing code:  --dork site:example.com")
+        return 0
+
     if a_args.cmd == "recon":
         phases = recon(
             a_args.target, mode=a_args.mode, limit=a_args.limit,
             time_range=a_args.time_range, use_tor=a_args.tor,
             run_tor=not a_args.no_tor, use_lyzem=not a_args.no_lyzem,
             tor_timeout=a_args.tor_timeout, fetch_pages=a_args.fetch,
-            fetch_timeout=a_args.fetch_timeout,
+            fetch_timeout=a_args.fetch_timeout, dorks=a_args.dork,
         )
         emit_recon(phases, as_json=a_args.json, target=a_args.target)
         return 0
@@ -597,6 +690,10 @@ def main() -> int:
     if "x" in wanted:
         blocks.append(searxng_dork(a_args.query, site="x.com",
                                    limit=a_args.limit, time_range=a_args.time_range))
+    for d in extra_dorks(a_args.dork):
+        site = d["dork"].removeprefix("site:").strip() or None
+        blocks.append(searxng_dork(a_args.query, site=site, limit=a_args.limit,
+                                   time_range=a_args.time_range, engine=d["label"]))
 
     for b in blocks:
         b["results"] = dedupe(b.get("results", []))

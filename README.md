@@ -13,7 +13,7 @@ Investigations live in [`investigations/`](investigations/); the tooling that pr
 OpenCode agent
    │
    ├─ PHASE 1 · clearnet ────────────────────────────────────────────────
-   │    SearXNG   web · site:t.me · site:x.com        ┐
+   │    SearXNG   web · site: dorks (sources.json)    ┐
    │    Lyzem     direct Telegram search              ├─▶ ranked hits
    │    CTIWatch  actor profile by handle             ┘
    │                                     │
@@ -49,7 +49,7 @@ All published ports bind to localhost only — nothing is reachable from outside
 | Path | Role |
 |---|---|
 | `.opencode/skills/open-tor/` | Vendored [OpenTor](https://github.com/vichhka-git/OpenTor) (MIT) — Tor transport, 12 dark-web search engines, crawl, IOC extraction |
-| `.opencode/skills/osint-search/` | Public-source OSINT — Lyzem + SearXNG `site:t.me`/`site:x.com` dorks, CTIWatch actor lookup, channel preview monitor, `curl` page enrichment |
+| `.opencode/skills/osint-search/` | Public-source OSINT — SearXNG dorks (`sources.json`), Lyzem + CTIWatch direct adapters, channel preview monitor, `curl` page enrichment |
 | `tools/searxng/` | Self-hosted SearXNG (core + valkey + tor), JSON API on `127.0.0.1:8888` |
 | `investigations/` | Case reports, evidence and inputs — **gitignored**, kept local only |
 | `AGENTS.md` | Operating rules for the agent (workflow, reporting standard, tool notes) |
@@ -94,6 +94,8 @@ python3 .opencode/skills/open-tor/scripts/opentor.py renew
 # Public Telegram
 python3 .opencode/skills/osint-search/scripts/osintsearch.py recon "actor or domain"   # clearnet -> curl -> Tor
 python3 .opencode/skills/osint-search/scripts/osintsearch.py search "actor" --engines lyzem,telegago,x
+python3 .opencode/skills/osint-search/scripts/osintsearch.py sources                # configured sources
+python3 .opencode/skills/osint-search/scripts/osintsearch.py search "acme.com" --dork rentry
 python3 .opencode/skills/osint-search/scripts/osintsearch.py actor DaOnlySpark
 python3 .opencode/skills/osint-search/scripts/osintsearch.py monitor redpacketsecurity --limit 50
 ```

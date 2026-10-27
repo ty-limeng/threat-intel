@@ -108,6 +108,7 @@ Backend reality (do not overstate it in reports):
 - **Telegago** — a Google CSE that renders client-side only; implemented as a SearXNG `site:t.me` dork, not the CSE itself. `--time-range` narrows it by date.
 - **X** — `x.com/search` is login-walled; searched via a SearXNG `site:x.com` dork. Returns permalinks + index snippets, not tweet bodies.
 - **CTIWatch** — actor profiles at `/threats/<handle>`; keyword search does not work headlessly, so `actor` is an exact lookup.
+- **Sources** — SearXNG is the general index; `sources.json` holds the `site:` dorks (telegram, x on by default; pastebin, rentry, github, telegra.ph, controlc, doxbin off). Add a site there or pass `--dork site:example.com`; direct adapters exist only for Lyzem and CTIWatch, which need custom HTML parsing.
 - **curl** — fetches the top result pages (title + ~700-char excerpt). Skips `.onion`, login-walled hosts and CSAM-denylisted hits; 15 s per URL, 3 MB cap. A 200 does not imply the content is complete — paywalls and JS-only pages return shells.
 - **monitor** — `t.me/s/<channel>` public previews, keyless, with timestamps.
 
