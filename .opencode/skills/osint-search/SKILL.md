@@ -38,15 +38,18 @@ Search snippets are truncated and sometimes stale. After the search phase, the t
 with the local `curl` binary so the agent works from page content rather than an index blurb:
 
 ```bash
-python3 scripts/osintsearch.py search "CADT Cambodia" --fetch 4
-python3 scripts/osintsearch.py recon "DaOnlySpark" --fetch 3
+python3 scripts/osintsearch.py search "CADT Cambodia" --fetch 10
+python3 scripts/osintsearch.py recon "DaOnlySpark"               # fetch 10 by default
 python3 scripts/osintsearch.py recon "target" --fetch 0      # snippets only
 ```
 
-How the budget works: `--fetch N` is a **total** cap (default 3 for `recon`, 2 for `search`), filled
-**round-robin** across blocks so every source contributes — the first hit from `web`, then `x`, then
-`telegago`, then `lyzem`, up to 2 per block. Skipped URLs (`.onion`, login-walled, non-http) do not
-consume budget.
+How the budget works: `--fetch N` is a **total** cap (default **10** for both `search` and
+`recon`), filled **round-robin** across blocks so every source contributes — the first hit from
+`web`, then `x`, then `telegago`, then `lyzem`, up to 3 per block. Skipped URLs (`.onion`,
+login-walled, non-http) do not consume budget, so a skipped `x.com` hit costs nothing.
+
+Ten fetches at up to 15 s each can add a couple of minutes to a run. Use `--fetch 0` for fast query
+iteration, or `--fetch 3` when you only need the first few pages.
 
 Each fetched result gains a `page` object in JSON (`status`, `content_type`, `final_url`, `size`,
 `title`, `excerpt`) and prints as:

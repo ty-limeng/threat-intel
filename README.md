@@ -10,24 +10,39 @@ Investigations live in [`investigations/`](investigations/); the tooling that pr
 ## Architecture
 
 ```
-                    ┌──────────────────────────────────────────┐
-  OpenCode agent ──▶│ skills/osint-search   → Telegram / X / CTI │
-                    │ skills/open-tor        → Tor (SOCKS5)    │
-                    └────────────┬─────────────────────────────┘
-                                 │
-              ┌──────────────────┴───────────────────┐
-              ▼                                      ▼
-   SearXNG stack (docker)                  Tor network (.onion)
-   ┌──────────────┬──────────────┐
-   │ searxng-core │ searxng-tor  │◀── also the shared Tor for OpenTor
-   │ :8888        │ :9050/:9051  │
-   │ searxng-valkey (cache)      │
-   └─────────────────────────────┘
+OpenCode agent
+   │
+   ├─ PHASE 1 · clearnet ────────────────────────────────────────────────
+   │    SearXNG   web · site:t.me · site:x.com        ┐
+   │    Lyzem     direct Telegram search              ├─▶ ranked hits
+   │    CTIWatch  actor profile by handle             ┘
+   │                                     │
+   │                                     ▼
+   │                         curl fetch (default 10) ──▶ title + page text
+   │
+   └─ PHASE 2 · Tor ─────────────────────────────────────────────────────
+        OpenTor ──▶ 12 dark-web search engines ──▶ .onion results
+                                                       (no curl on onions)
 ```
 
-One Tor instance serves both tools: SearXNG reaches it internally as `socks5h://searxng-tor:9050`,
-while OpenTor on the host uses the published `127.0.0.1:9050` (SOCKS) and `127.0.0.1:9051` (control).
-All published ports bind to localhost only.
+Backing services:
+
+```
+   SearXNG stack (docker)
+   ┌────────────────┬──────────────────────────────────────┐
+   │ searxng-core   │ searxng-tor                          │
+   │ 127.0.0.1:8888 │ 127.0.0.1:9050  SOCKS5               │
+   │                │ 127.0.0.1:9051  control              │
+   ├────────────────┴──────────────────────────────────────┤
+   │ searxng-valkey — result / rate-limit cache            │
+   └───────────────────────────────────────────────────────┘
+
+   searxng-tor is the single Tor instance for both tools:
+   core reaches it internally as socks5h://searxng-tor:9050,
+   the host (and OpenTor) as 127.0.0.1:9050 / 9051.
+```
+
+All published ports bind to localhost only — nothing is reachable from outside this machine.
 
 ## Components
 

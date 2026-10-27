@@ -92,7 +92,7 @@ python3 .opencode/skills/osint-search/scripts/osintsearch.py recon "target" --no
 ```
 
 Phase 1 results are then enriched with `curl` (top hits only, round-robin across sources) so the
-agent reads page content instead of index snippets; `--fetch N` sets the cap, `--fetch 0` disables.
+agent reads page content instead of index snippets; `--fetch N` sets the cap (default 10, max 3 per source), `--fetch 0` disables it for fast iteration.
 
 Or query sources individually:
 

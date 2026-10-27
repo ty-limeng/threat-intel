@@ -308,7 +308,7 @@ def curl_fetch(url: str, *, timeout: int = 20, use_tor: bool = False) -> dict:
             pass
 
 
-def enrich(blocks: list[dict], *, count: int = 3, per_block: int = 2,
+def enrich(blocks: list[dict], *, count: int = 10, per_block: int = 3,
            timeout: int = 15, use_tor: bool = False) -> int:
     """Curl-fetch result pages round-robin across blocks, so every source contributes.
 
@@ -517,7 +517,7 @@ def main() -> int:
     s.add_argument("--limit", type=int, default=20)
     s.add_argument("--time-range", choices=["day", "week", "month", "year"],
                    help="date filter, applied to the searxng path (telegago/x)")
-    s.add_argument("--fetch", type=int, default=2, metavar="N",
+    s.add_argument("--fetch", type=int, default=10, metavar="N",
                    help="curl-fetch up to N result pages for content (0 = off)")
     s.add_argument("--fetch-timeout", type=int, default=15)
     s.add_argument("--json", action="store_true")
@@ -543,7 +543,7 @@ def main() -> int:
     r.add_argument("--no-tor", action="store_true", help="skip phase 2 (dark web)")
     r.add_argument("--no-lyzem", action="store_true", help="skip Lyzem in phase 1")
     r.add_argument("--tor-timeout", type=int, default=300)
-    r.add_argument("--fetch", type=int, default=3, metavar="N",
+    r.add_argument("--fetch", type=int, default=10, metavar="N",
                    help="curl-fetch up to N phase-1 result pages (0 = off)")
     r.add_argument("--fetch-timeout", type=int, default=15)
     r.add_argument("--json", action="store_true")
