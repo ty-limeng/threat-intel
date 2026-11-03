@@ -123,7 +123,7 @@ cd tools/searxng && docker compose up -d        # starts: core (searxng), valkey
 curl "http://127.0.0.1:8888/search?q=QUERY&format=json"
 ```
 
-Containers: `searxng-core` (the search instance, port 8888→8080 on localhost only), `searxng-valkey` (result/rate-limit cache), `searxng-tor` (`dperson/torproxy`, SOCKS5 published on `127.0.0.1:9050` and ControlPort on `127.0.0.1:9051` so the same container doubles as OpenTor's Tor; `core` reaches it internally as `socks5h://searxng-tor:9050`). `core` depends on both others being healthy before it starts. Nothing but localhost can reach these ports.
+Containers: `searxng-core` (the search instance, port 8888→8080 on localhost only), `searxng-valkey` (result/rate-limit cache), `searxng-tor` (`dockurr/tor:0.4.9.15`, SOCKS5 published on `127.0.0.1:9050` and ControlPort on `127.0.0.1:9051` so the same container doubles as OpenTor's Tor; `core` reaches it internally as `socks5h://searxng-tor:9050`). Its ControlPort is forced to `0.0.0.0` inside the container by `tor-config/torrc`, because the image default binds loopback and Docker port mapping cannot reach that. `core` depends on both others being healthy before it starts. Nothing but localhost can reach these ports.
 
 Config in `tools/searxng/core-config/settings.yml`:
 - `outgoing.proxies` / `using_tor_proxy: true` — routes all engine requests through `socks5h://searxng-tor:9050`

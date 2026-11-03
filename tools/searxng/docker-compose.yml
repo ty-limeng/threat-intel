@@ -54,7 +54,10 @@ services:
 
   tor:
     container_name: searxng-tor
-    image: dperson/torproxy
+    # Maintained build. The previous dperson/torproxy image was from 2020 and its
+    # Tor fell below the network's protocol floor (Desc=3-4 FlowCtrl=2 Microdesc=3),
+    # causing repeated "bootstraps, then no circuits" outages.
+    image: dockurr/tor:0.4.9.15
     restart: unless-stopped
     networks:
       - searxng-net
@@ -64,21 +67,24 @@ services:
     ports:
       - "127.0.0.1:9050:9050"
       - "127.0.0.1:9051:9051"
-    # dperson/torproxy reads PASSWORD= and writes HashedControlPassword into torrc,
-    # which lets OpenTor authenticate on :9051 (TOR_CONTROL_PASSWORD in its .env).
+    # The entrypoint reads PASSWORD= and appends HashedControlPassword to torrc,
+    # so OpenTor authenticates on :9051 with TOR_CONTROL_PASSWORD from its .env.
     environment:
       - PASSWORD=${TOR_PASSWORD:?TOR_PASSWORD missing — see .env}
     volumes:
+      # torrc must bind ControlPort to 0.0.0.0 inside the container; the image
+      # default is 127.0.0.1, which Docker's port mapping cannot reach.
+      - ./tor-config/torrc:/etc/tor/torrc:rw
       - ./tor-data:/var/lib/tor:rw
-    mem_limit: 128m
+    mem_limit: 256m
     healthcheck:
-      # Tor bootstrap on this network is slow (several minutes to first circuit);
-      # the probe gets a generous timeout so a warming circuit is not marked failed.
-      test: ["CMD", "curl", "-x", "socks5h://localhost:9050", "-s", "--max-time", "25", "https://check.torproject.org/api/ip"]
+      # Bundled local healthcheck (control port). Deliberately not an external
+      # check.torproject.org probe: that probe was what wedged SearXNG's startup.
+      test: ["CMD", "/usr/local/bin/healthcheck.sh"]
       interval: 30s
-      timeout: 30s
+      timeout: 15s
       retries: 5
-      start_period: 300s
+      start_period: 120s
 
 networks:
   searxng-net:

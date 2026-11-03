@@ -8,6 +8,7 @@
 tools/searxng/core-data/
 tools/searxng/valkey-data/
 tools/searxng/tor-data/
+tools/searxng/tor-data*/   # backup of the pre-2026 Tor data dir
 
 # ── Python ──────────────────────────────────────────────────────────────
 __pycache__/

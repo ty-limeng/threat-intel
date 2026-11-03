@@ -50,7 +50,7 @@ All published ports bind to localhost only — nothing is reachable from outside
 |---|---|
 | `.opencode/skills/open-tor/` | Vendored [OpenTor](https://github.com/vichhka-git/OpenTor) (MIT) — Tor transport, 12 dark-web search engines, crawl, IOC extraction |
 | `.opencode/skills/osint-search/` | Public-source OSINT — SearXNG dorks (`sources.json`), Lyzem + CTIWatch direct adapters, channel preview monitor, `curl` page enrichment |
-| `tools/searxng/` | Self-hosted SearXNG (core + valkey + tor), JSON API on `127.0.0.1:8888` |
+| `tools/searxng/` | Self-hosted SearXNG (core + valkey + tor 0.4.9.15), JSON API on `127.0.0.1:8888`; Tor config in `tor-config/torrc` |
 | `investigations/` | Case reports, evidence and inputs — **gitignored**, kept local only |
 | `AGENTS.md` | Operating rules for the agent (workflow, reporting standard, tool notes) |
 | `opencode.jsonc` | Permissions: skill/shell allow-list, `sudo`/`docker` require approval |
@@ -140,4 +140,4 @@ evidence, and what changed are all stated.
 
 - [OpenTor](https://github.com/vichhka-git/OpenTor) — MIT, vendored under `.opencode/skills/open-tor/`
 - [SearXNG](https://github.com/searxng/searxng) — AGPL-3.0, run as a container image (not vendored)
-- `dperson/torproxy`, `valkey/valkey` — container images
+- `dockurr/tor` (Tor 0.4.9.15), `valkey/valkey` — container images

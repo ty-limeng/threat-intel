@@ -1,0 +1,12 @@
+# Tor config for the shared searxng-tor container (dockurr/tor).
+# The image entrypoint appends HashedControlPassword from $PASSWORD, so the
+# control password stays sourced from tools/searxng/.env.
+#
+# ControlPort must bind 0.0.0.0 inside the container: Docker's published port
+# forwards to the container IP, not to its loopback, so 127.0.0.1 would make
+# :9051 unreachable from the host (OpenTor needs it).
+
+SocksPort 0.0.0.0:9050
+ControlPort 0.0.0.0:9051
+DataDirectory /var/lib/tor
+Log notice stdout
