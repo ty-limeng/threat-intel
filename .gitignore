@@ -4,6 +4,9 @@
 *.env
 !.env.example
 
+# osint-search API keys
+.opencode/skills/osint-search/.env
+
 # ── Runtime data (created by docker compose, machine-specific) ───────────
 tools/searxng/core-data/
 tools/searxng/valkey-data/

@@ -127,13 +127,17 @@ def lyzem(query: str, *, pages: int = 1, per_page: int = 10, filt: str = "all",
             descr = re.search(r'search-result-descr[^>]*>(.*?)</p>', block, re.S)
             if not title:
                 continue
+            name = clean(title.group(2))
+            snippet = clean(descr.group(1))[:300] if descr else ""
+            if not name and snippet:  # message results carry the text in the description
+                name = snippet[:90]
             out.append(
                 {
                     "engine": "lyzem",
                     "type": (kind.group(1).strip() if kind else ""),
-                    "name": clean(title.group(2)),
+                    "name": name,
                     "url": title.group(1),
-                    "snippet": clean(descr.group(1))[:300] if descr else "",
+                    "snippet": snippet,
                 }
             )
         time.sleep(1.0 if page < pages else 0)
@@ -420,6 +424,144 @@ def enrich(blocks: list[dict], *, count: int = 10, per_block: int = 3,
     return fetched
 
 
+# ── breach exposure (defensive: counts and categories only, never PII) ──────
+
+SKILL_ENV = Path(__file__).resolve().parents[1] / ".env"
+
+
+def load_skill_env() -> None:
+    """Keys from .opencode/skills/osint-search/.env (gitignored), env vars win."""
+    try:
+        lines = SKILL_ENV.read_text().splitlines()
+    except OSError:
+        return
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+
+
+def _get_json(url: str, *, headers: dict | None = None, timeout: int = 40):
+    req = urllib.request.Request(url, headers={"User-Agent": UA, **(headers or {})})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8", errors="ignore"))
+
+
+def breach_hudsonrock(domain: str) -> dict:
+    """Infostealer-log exposure: counts + captured endpoints. Free, no key."""
+    try:
+        d = _get_json("https://cavalier.hudsonrock.com/api/json/v2/osint-tools/"
+                      f"search-by-domain?domain={urllib.parse.quote(domain)}")
+    except Exception as e:  # noqa: BLE001
+        return {"engine": "hudsonrock", "status": f"error ({e})", "results": []}
+    rows = []
+    total = d.get("total") or 0
+    rows.append({
+        "engine": "hudsonrock", "type": "summary", "name": f"{total} credentials in stealer logs",
+        "url": "", "snippet": (f"employees={d.get('employees', 0)}, users={d.get('users', 0)}, "
+                               f"third_parties={d.get('third_parties', 0)}"),
+    })
+    buckets = d.get("data") or {}
+    endpoints = []
+    for key in ("employees_urls", "clients_urls", "all_urls"):
+        endpoints.extend(buckets.get(key) or [])
+    seen = set()
+    for r in sorted(endpoints, key=lambda x: -(x.get("occurrence") or 0)):
+        url = r.get("url") or ""
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        rows.append({
+            "engine": "hudsonrock", "type": "endpoint", "name": url,
+            "url": url, "snippet": f"{r.get('occurrence', 0)} log occurrences",
+        })
+        if len(rows) >= 8:
+            break
+    return {"engine": "hudsonrock", "status": "ok", "total": total, "results": rows}
+
+
+def breach_hibp(domain: str, key: str | None) -> dict:
+    if not key:
+        return {"engine": "hibp", "status": "skipped: HIBP_API_KEY not set", "results": []}
+    try:
+        d = _get_json(f"https://haveibeenpwned.com/api/v3/breacheddomain/{urllib.parse.quote(domain)}",
+                      headers={"hibp-api-key": key})
+    except Exception as e:  # noqa: BLE001
+        return {"engine": "hibp", "status": f"error ({e})", "results": []}
+    if not isinstance(d, dict):
+        return {"engine": "hibp", "status": "no accounts found", "results": []}
+    counts: dict[str, int] = {}
+    for breaches in d.values():
+        for b in breaches or []:
+            counts[b] = counts.get(b, 0) + 1
+    rows = [{"engine": "hibp", "type": "breach", "name": name, "url": "",
+             "snippet": f"{n} accounts affected"} for name, n in
+            sorted(counts.items(), key=lambda kv: -kv[1])[:20]]
+    return {"engine": "hibp", "status": "ok", "total": len(d), "results": rows}
+
+
+def breach_leakcheck(domain: str, key: str | None) -> dict:
+    if not key:
+        return {"engine": "leakcheck", "status": "skipped: LEAKCHECK_KEY not set", "results": []}
+    try:
+        d = _get_json("https://leakcheck.io/api/v2/query/"
+                      f"{urllib.parse.quote(domain)}?key={urllib.parse.quote(key)}&type=domain")
+    except Exception as e:  # noqa: BLE001
+        return {"engine": "leakcheck", "status": f"error ({e})", "results": []}
+    if not d.get("success"):
+        return {"engine": "leakcheck", "status": f"api: {d.get('error', 'unknown')}", "results": []}
+    fields: dict[str, int] = {}
+    for rec in d.get("result") or []:
+        for f in (rec.get("fields") or []):
+            fields[f] = fields.get(f, 0) + 1
+    rows = [{"engine": "leakcheck", "type": "field", "name": k, "url": "",
+             "snippet": f"present in {v} records"} for k, v in
+            sorted(fields.items(), key=lambda kv: -kv[1])[:15]]
+    return {"engine": "leakcheck", "status": "ok", "total": d.get("found"), "results": rows}
+
+
+def breach_intelx(domain: str, key: str | None) -> dict:
+    if not key:
+        return {"engine": "intelx", "status": "skipped: INTELX_KEY not set", "results": []}
+    try:
+        req = urllib.request.Request(
+            "https://2.intelx.io/intelligent/search",
+            data=json.dumps({"term": domain, "maxresults": 20, "media": 0,
+                             "sort": 4, "terminate": []}).encode(),
+            headers={"User-Agent": UA, "x-key": key, "Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=40) as r:
+            d = json.loads(r.read().decode("utf-8", errors="ignore"))
+    except Exception as e:  # noqa: BLE001
+        return {"engine": "intelx", "status": f"error ({e})", "results": []}
+    sid = d.get("id")
+    if not sid:
+        return {"engine": "intelx", "status": "no search id returned", "results": []}
+    try:
+        res = _get_json(f"https://2.intelx.io/intelligent/search/result?id={sid}&limit=20",
+                        headers={"x-key": key})
+    except Exception as e:  # noqa: BLE001
+        return {"engine": "intelx", "status": f"error fetching results ({e})", "results": []}
+    rows = []
+    for r in (res.get("records") or [])[:20]:
+        rows.append({"engine": "intelx", "type": r.get("bucket", "record"),
+                     "name": (r.get("name") or "")[:100],
+                     "url": "", "snippet": str(r.get("date", ""))[:10]})
+    return {"engine": "intelx", "status": "ok", "total": res.get("totalhits"), "results": rows}
+
+
+def breach(domain: str) -> list[dict]:
+    load_skill_env()
+    return [
+        breach_hudsonrock(domain),
+        breach_hibp(domain, os.getenv("HIBP_API_KEY")),
+        breach_leakcheck(domain, os.getenv("LEAKCHECK_KEY")),
+        breach_intelx(domain, os.getenv("INTELX_KEY")),
+    ]
+
+
 # ── two-phase recon: clearnet first, then Tor ───────────────────────────────
 
 def _repo_root() -> Path:
@@ -630,6 +772,10 @@ def main() -> int:
     r.add_argument("--json", action="store_true")
     r.add_argument("--tor", action="store_true", help="route phase-1 direct fetches via Tor")
 
+    b = sub.add_parser("breach", help="breach exposure for a domain (counts only, no PII)")
+    b.add_argument("domain")
+    b.add_argument("--json", action="store_true")
+
     sub.add_parser("sources", help="list configured search sources")
     sub.add_parser("engines", help="show backend status")
 
@@ -642,6 +788,10 @@ def main() -> int:
         print(f"ctiwatch   exact /threats/<handle>   -> ok (keyword search not usable)")
         print(f"monitor    keyless public previews   -> ok")
         print(f"tor        on for --tor")
+        return 0
+
+    if a_args.cmd == "breach":
+        emit(breach(a_args.domain), as_json=a_args.json, title=a_args.domain)
         return 0
 
     if a_args.cmd == "sources":

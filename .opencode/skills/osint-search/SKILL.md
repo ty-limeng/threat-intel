@@ -12,6 +12,7 @@ scripts/osintsearch.py recon   <target>   # phase 1 clearnet, then phase 2 Tor
 scripts/osintsearch.py search  <query>    # Lyzem + Telegago + X, then curl the top pages
 scripts/osintsearch.py actor   <handle>   # CTIWatch actor profile
 scripts/osintsearch.py monitor <channel>  # public Telegram preview (t.me/s/...)
+scripts/osintsearch.py breach  <domain>   # breach exposure (counts only, no PII)
 scripts/osintsearch.py sources            # list configured search sources
 scripts/osintsearch.py engines            # which backends are live right now
 ```
@@ -59,6 +60,35 @@ python3 scripts/osintsearch.py sources
 
 Runtime `--dork` entries apply to that command only; they are not written back to `sources.json`.
 Direct adapters (`lyzem`, `ctiwatch`) are the only parts that need Python, because they parse HTML.
+
+## Breach exposure — counts, never PII
+
+For defensive posture and supply-chain review:
+
+```bash
+python3 scripts/osintsearch.py breach stlukes.com.ph
+python3 scripts/osintsearch.py breach example.com --json
+```
+
+| Backend | Key | Cost / access (checked 2026-11) | Returns |
+|---|---|---|---|
+| **Hudson Rock** | none | **free**, no account | infostealer-log credential counts (employees/users/third parties) + endpoints captured |
+| **HIBP** | `HIBP_API_KEY` | free tier incl. limited API + domain monitoring to 10 breached addresses; paid from **$4.39/mo**. ⚠️ domain search **requires proving control of the domain**; third-party domains need a Pro plan (**from $379/mo**) | named breaches affecting the domain, with account counts |
+| **LeakCheck** | `LEAKCHECK_KEY` | free public API (breach names/field types, no data); **$2.99/day**, **$9.99/mo**, **$69.99 lifetime**; ⚠️ **domain search and stealer-by-website are Enterprise** (from $179/quarter ≈ $716/yr) | field types present in combolist/stealer hits |
+| **IntelX** | `INTELX_KEY` | free account = **50 lookups/day in the web UI only**; API requires a paid license (Researcher 200/day and up) | paste / darknet / leak records |
+
+⚠️ Practical consequence: for a **third-party** target (supply-chain review of a company you do not
+control), HIBP domain search is unusable without that company's cooperation — it returns 403 on an
+unverified domain. Hudson Rock is the only backend here that gives third-party exposure for free.
+LeakCheck and IntelX are viable but paid for API/domain use.
+
+Keys go in `.opencode/skills/osint-search/.env` (gitignored; see `.env.example`). A missing key reports
+`skipped: <KEY> not set` — it never silently degrades to a false negative.
+
+Output is deliberately aggregate: counts, breach names, field types and endpoints. **No usernames,
+passwords, emails or machine names are emitted**, which keeps the report shareable and consistent with
+the handling rule in `AGENTS.md`. Querying these indexes is standard defensive research; redistributing
+the PII inside them is not.
 
 ## Page fetch — SearXNG finds it, curl reads it
 
