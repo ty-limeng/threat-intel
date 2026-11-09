@@ -33,7 +33,7 @@ verify before entering anything.
 
 | Site | Network | Use it for | Notes |
 |---|---|---|---|
-| **dark.fail** | clearnet | canonical/verified onion addresses for major services and leak sites | manual cross-check |
+| **dark.fail** | clearnet (directory) + onion (full site) | curated name → onion directory, 30 services | ✅ `osintsearch.py darkfail` |
 | **onion.live** | clearnet | onion mirror listings with status | useful second opinion; some stale entries |
 | **The Hidden Wiki** | onion | broad link directory | heavily stale and cloned — never use as an address source |
 | **OnionWiki** | onion | large directory of onion links | stale; many unsafe or dead |

@@ -12,6 +12,7 @@ scripts/osintsearch.py recon   <target>   # phase 1 clearnet, then phase 2 Tor
 scripts/osintsearch.py search  <query>    # Lyzem + Telegago + X, then curl the top pages
 scripts/osintsearch.py actor   <handle>   # CTIWatch actor profile
 scripts/osintsearch.py monitor <channel>  # public Telegram preview (t.me/s/...)
+scripts/osintsearch.py darkfail [service]  # address lookup via dark.fail
 scripts/osintsearch.py ransom  <group>    # current leak-site onions (ransomware.live)
 scripts/osintsearch.py verify  <onion>    # is it reachable, and does the title match?
 scripts/osintsearch.py breach  <domain>   # infostealer credential exposure (free)
@@ -62,6 +63,20 @@ python3 scripts/osintsearch.py sources
 
 Runtime `--dork` entries apply to that command only; they are not written back to `sources.json`.
 Direct adapters (`lyzem`, `ctiwatch`) are the only parts that need Python, because they parse HTML.
+
+## Directory lookup — dark.fail
+
+dark.fail's clearnet page carries a curated service directory (name → onion addresses → their own
+online/offline flag). This is the **second source** to check an address against.
+
+```bash
+python3 scripts/osintsearch.py darkfail                    # list all services + addresses
+python3 scripts/osintsearch.py darkfail duckduckgo         # one service
+python3 scripts/osintsearch.py darkfail propublica --verify  # + fetch via Tor
+```
+
+⚠️ dark.fail's own status flag is unreliable — during testing it marked DuckDuckGo **offline** while the
+address answered **200** with the correct title. Always pair it with `--verify`.
 
 ## Leak-site lookup and onion verification
 

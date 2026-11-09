@@ -19,6 +19,7 @@ Usage
   python3 osintsearch.py search "CADT breach" --engines x --time-range month
   python3 osintsearch.py actor DaOnlySpark
   python3 osintsearch.py ransom lockbit --verify  # current DLS onions + reachability
+  python3 osintsearch.py darkfail duckduckgo    # address lookup via dark.fail
   python3 osintsearch.py verify http://<addr>.onion
   python3 osintsearch.py breach stlukes.com.ph   # infostealer exposure (free)
   python3 osintsearch.py monitor cadt_official --limit 20
@@ -507,9 +508,11 @@ def verify_onion(url: str) -> dict:
         return {"status": 0, "error": f"torcore unavailable: {e}"}
     try:
         r = torcore.fetch(url if url.startswith("http") else f"http://{url}")
+        text = " ".join((r.get("text") or "").split())
         return {
             "status": r.get("status") or 0,
             "title": (r.get("title") or "").strip(),
+            "snippet": text[:120],
             "error": (r.get("error") or "").strip(),
         }
     except Exception as e:  # noqa: BLE001
@@ -553,9 +556,70 @@ def _rl_victims(name: str) -> tuple[list, str | None]:
     return (d if isinstance(d, list) else []), None
 
 
+def _ransomlook_locations(name: str) -> tuple[list[str] | None, str | None]:
+    """Second opinion on a group's DLS addresses, via ransomlook.io."""
+    slug = name.strip().lower().replace(" ", "-")
+    try:
+        d = _get_json(f"https://www.ransomlook.io/api/group/{urllib.parse.quote(slug)}", timeout=60)
+    except Exception as e:  # noqa: BLE001
+        return None, str(e)[:80]
+    if isinstance(d, list) and d:
+        d = d[0]
+    if not isinstance(d, dict):
+        return None, "unexpected response"
+    out = []
+    for loc in d.get("locations") or []:
+        fq = (loc.get("fqdn") or loc.get("slug") or "").replace("http://", "").strip("/")
+        if fq:
+            out.append(fq)
+    return out, None
+
+
+def _parse_darkfail(page: str) -> list[dict]:
+    """dark.fail's clearnet page lists <h4>service</h4> + status div + <code>onion</code>."""
+    entries = []
+    for block in re.split(r"<h4>", page)[1:]:
+        nm = re.search(r"<a[^>]*>(.*?)</a>", block, re.S)
+        name = clean(nm.group(1)) if nm else ""
+        if not name:
+            continue
+        status = ("online" if 'class="online"' in block
+                  else "offline" if 'class="offline"' in block else "unknown")
+        addrs = re.findall(r"<code>\s*(https?://[a-z2-7]{56}\.onion[^<]*?)\s*</code>", block)
+        if addrs:
+            entries.append({"name": name, "status": status, "addresses": addrs})
+    return entries
+
+
+def darkfail(service: str | None = None, *, do_verify: bool = False) -> list[dict]:
+    """dark.fail directory lookup — the second source for onion addresses."""
+    try:
+        page = fetch("https://dark.fail/", timeout=30)
+    except Exception as e:  # noqa: BLE001
+        return [{"engine": "dark.fail", "status": f"error ({e})", "results": []}]
+    entries = _parse_darkfail(page)
+    if service:
+        q = service.strip().lower()
+        entries = [e for e in entries if q in e["name"].lower()]
+    if not entries:
+        return [{"engine": "dark.fail", "status": "no matching service", "results": []}]
+
+    rows = []
+    for e in entries:
+        for addr in e["addresses"][:3]:
+            note = f"dark.fail: {e['status']}"
+            if do_verify:
+                v = verify_onion(addr)
+                note += (f" | verify: {v['status']} {(v.get('title') or v.get('snippet') or '')[:60]}"
+                         if v.get("status") else f" | verify: offline ({v.get('error', '')[:40]})")
+            rows.append({"engine": "dark.fail", "type": "service", "name": e["name"],
+                         "url": addr, "snippet": note})
+    return [{"engine": "dark.fail", "status": "ok", "total": len(entries), "results": rows}]
+
+
 def ransom(name: str, *, do_verify: bool = False, limit: int = 10,
            wait: bool = False, include_victims: bool = False,
-           verify_max: int = 3) -> list[dict]:
+           verify_max: int = 3, crosscheck: bool = False) -> list[dict]:
     """Group profile + current leak-site addresses from ransomware.live, optionally verified."""
     g = _rl_group(name, wait=wait)
     if g and g.get("_error"):
@@ -581,13 +645,33 @@ def ransom(name: str, *, do_verify: bool = False, limit: int = 10,
         note = f"available={loc.get('available')} type={loc.get('type') or 'DLS'}"
         v = checks.get(url)
         if v is not None:
-            note += (f" | verify: {v['status']} {v.get('title', '')[:60]}"
-                     if v.get("status") else f" | verify: offline ({v.get('error', '')[:50]})")
+            if v.get("status"):
+                label = v.get("title") or v.get("snippet") or "(no title/content)"
+                note += f" | verify: {v['status']} {label[:70]}"
+            else:
+                note += f" | verify: offline ({v.get('error', '')[:50]})"
         elif do_verify:
             note += " | verify: skipped (cap)"
         rows.append({"engine": "ransomware.live", "type": loc.get("type") or "DLS",
                      "name": loc.get("fqdn", ""), "url": url, "snippet": note})
 
+    if crosscheck:
+        rl, err = _ransomlook_locations(g.get("name", name))
+        primary = {(loc.get("fqdn") or "").strip() for loc in locs if loc.get("fqdn")}
+        if err:
+            rows.append({"engine": "ransomware.live", "type": "crosscheck",
+                         "name": "ransomlook", "url": "", "snippet": f"error: {err}"})
+        else:
+            other = set(rl or [])
+            both = primary & other
+            rows.append({"engine": "ransomware.live", "type": "crosscheck",
+                         "name": "ransomlook", "url": "https://www.ransomlook.io/",
+                         "snippet": (f"agree={len(both)} | only ransomware.live={len(primary - other)}"
+                                     f" | only ransomlook={len(other - primary)}")})
+            for extra in sorted(other - primary)[:2]:
+                rows.append({"engine": "ransomware.live", "type": "crosscheck-only",
+                             "name": extra, "url": f"http://{extra}",
+                             "snippet": "listed by ransomlook only"})
     if not include_victims:
         return [{"engine": "ransomware.live", "status": "ok", "results": rows}]
     victims, verr = _rl_victims(g.get("name", name))
@@ -824,9 +908,16 @@ def main() -> int:
     rn.add_argument("--limit", type=int, default=10, help="victims to list")
     rn.add_argument("--wait", action="store_true", help="wait 60s and retry if rate limited")
     rn.add_argument("--verify-max", type=int, default=3, help="max onions to verify (default 3)")
+    rn.add_argument("--crosscheck", action="store_true",
+                    help="compare DLS addresses with ransomlook.io")
     rn.add_argument("--victims", action="store_true",
                     help="also list recent victims (a second API call; 1 request/minute limit)")
     rn.add_argument("--json", action="store_true")
+
+    df = sub.add_parser("darkfail", help="dark.fail directory: verified onion addresses by service")
+    df.add_argument("service", nargs="?", help="service name, e.g. duckduckgo / propublica (omit to list all)")
+    df.add_argument("--verify", action="store_true", help="fetch each address via Tor and report status/title")
+    df.add_argument("--json", action="store_true")
 
     vf = sub.add_parser("verify", help="check that an .onion resolves and report its title")
     vf.add_argument("url")
@@ -853,8 +944,13 @@ def main() -> int:
     if a_args.cmd == "ransom":
         emit(ransom(a_args.name, do_verify=a_args.verify, limit=a_args.limit,
                     wait=a_args.wait, include_victims=a_args.victims,
-                    verify_max=a_args.verify_max),
+                    verify_max=a_args.verify_max, crosscheck=a_args.crosscheck),
              as_json=a_args.json, title=a_args.name)
+        return 0
+
+    if a_args.cmd == "darkfail":
+        emit(darkfail(a_args.service, do_verify=a_args.verify),
+             as_json=a_args.json, title=a_args.service or "dark.fail directory")
         return 0
 
     if a_args.cmd == "verify":
@@ -862,8 +958,8 @@ def main() -> int:
         block = {"engine": "verify", "status": "ok" if v.get("status") else "offline",
                  "results": [{"engine": "verify", "type": "onion", "name": a_args.url,
                               "url": a_args.url,
-                              "snippet": (f"{v['status']} {v.get('title', '')}" if v.get("status")
-                                          else (v.get("error") or "unreachable"))}]}
+                              "snippet": (f"{v['status']} {v.get('title') or v.get('snippet') or ''}"
+                                          if v.get("status") else (v.get("error") or "unreachable"))}]}
         emit([block], as_json=a_args.json, title=a_args.url)
         return 0
 
