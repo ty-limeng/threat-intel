@@ -33,7 +33,7 @@ verify before entering anything.
 
 | Site | Network | Use it for | Notes |
 |---|---|---|---|
-| **dark.fail** | clearnet | canonical/verified onion addresses for major services and leak sites | **use this before typing any onion** |
+| **dark.fail** | clearnet | canonical/verified onion addresses for major services and leak sites | manual cross-check |
 | **onion.live** | clearnet | onion mirror listings with status | useful second opinion; some stale entries |
 | **The Hidden Wiki** | onion | broad link directory | heavily stale and cloned — never use as an address source |
 | **OnionWiki** | onion | large directory of onion links | stale; many unsafe or dead |
@@ -45,7 +45,7 @@ verify before entering anything.
 
 | Site | Network | Use it for |
 |---|---|---|
-| **ransomware.live** | clearnet + JSON API | group profiles, victim lists, current DLS onion per group |
+| **ransomware.live** | clearnet + JSON API | group profiles, victim lists, current DLS onion per group | ✅ `osintsearch.py ransom` |
 | **ransomlook.io** | clearnet + JSON API | independent tracker — cross-check against ransomware.live |
 | **ransomwatch** (`posts.json`) | clearnet raw JSON | ~16k historical leak-site posts, greppable offline |
 

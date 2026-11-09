@@ -18,6 +18,8 @@ Usage
   python3 osintsearch.py search "CADT" --engines lyzem,telegago,x
   python3 osintsearch.py search "CADT breach" --engines x --time-range month
   python3 osintsearch.py actor DaOnlySpark
+  python3 osintsearch.py ransom lockbit --verify  # current DLS onions + reachability
+  python3 osintsearch.py verify http://<addr>.onion
   python3 osintsearch.py breach stlukes.com.ph   # infostealer exposure (free)
   python3 osintsearch.py monitor cadt_official --limit 20
   python3 osintsearch.py engines
@@ -487,6 +489,121 @@ def breach(domain: str) -> list[dict]:
     return [breach_hudsonrock(domain)]
 
 
+# ── leak-site lookup (ransomware.live) + onion verification (OpenTor) ─────────
+
+def _open_tor_scripts() -> Path:
+    return _repo_root() / ".opencode/skills/open-tor/scripts"
+
+
+def verify_onion(url: str) -> dict:
+    """Fetch an onion through the vendored OpenTor transport and report identity."""
+    import sys as _sys
+    scripts = str(_open_tor_scripts())
+    if scripts not in _sys.path:
+        _sys.path.insert(0, scripts)
+    try:
+        import torcore  # noqa: PLC0415
+    except Exception as e:  # noqa: BLE001
+        return {"status": 0, "error": f"torcore unavailable: {e}"}
+    try:
+        r = torcore.fetch(url if url.startswith("http") else f"http://{url}")
+        return {
+            "status": r.get("status") or 0,
+            "title": (r.get("title") or "").strip(),
+            "error": (r.get("error") or "").strip(),
+        }
+    except Exception as e:  # noqa: BLE001
+        return {"status": 0, "error": str(e)}
+
+
+def _rl_get(path: str, *, wait: bool = False) -> tuple[dict | list | None, str | None]:
+    """GET ransomware.live; returns (data, error). Handles its 1-request/minute limit."""
+    url = "https://api.ransomware.live" + path
+    for attempt in (1, 2):
+        try:
+            return _get_json(url), None
+        except urllib.error.HTTPError as e:
+            if e.code == 429:
+                if wait and attempt == 1:
+                    print("  ransomware.live rate limit — waiting 60s…", file=sys.stderr)
+                    time.sleep(61)
+                    continue
+                return None, "rate limited (ransomware.live allows 1 request/minute)"
+            return None, f"HTTP {e.code}"
+        except Exception as e:  # noqa: BLE001
+            return None, str(e)
+    return None, "rate limited"
+
+
+def _rl_group(name: str, *, wait: bool = False) -> dict | None:
+    for cand in dict.fromkeys((name.strip().lower(), name.strip().lower().replace(" ", "-"),
+                               name.strip().lower().replace(" ", ""))):
+        d, err = _rl_get("/v2/group/" + urllib.parse.quote(cand), wait=wait)
+        if err:
+            return {"_error": err}
+        if isinstance(d, dict) and d.get("name"):
+            return d
+    return None
+
+
+def _rl_victims(name: str) -> tuple[list, str | None]:
+    d, err = _rl_get("/v2/groupvictims/" + urllib.parse.quote(name))
+    if err:
+        return [], err
+    return (d if isinstance(d, list) else []), None
+
+
+def ransom(name: str, *, do_verify: bool = False, limit: int = 10,
+           wait: bool = False, include_victims: bool = False,
+           verify_max: int = 3) -> list[dict]:
+    """Group profile + current leak-site addresses from ransomware.live, optionally verified."""
+    g = _rl_group(name, wait=wait)
+    if g and g.get("_error"):
+        return [{"engine": "ransomware.live", "status": g["_error"], "results": []}]
+    if not g:
+        return [{"engine": "ransomware.live", "status": "group not found", "results": []}]
+
+    rows: list[dict] = [{
+        "engine": "ransomware.live", "type": "group", "name": g.get("name", name),
+        "url": "", "snippet": f"added={g.get('added_date') or '?'} altname={g.get('altname') or '-'}",
+    }]
+
+    locs = g.get("locations") or []
+    checks: dict[str, dict] = {}
+    if do_verify and locs:
+        from concurrent.futures import ThreadPoolExecutor
+        targets = [(l.get("slug") or f"http://{l.get('fqdn', '')}") for l in locs[:verify_max]]
+        with ThreadPoolExecutor(max_workers=3) as ex:
+            for url, res in zip(targets, ex.map(verify_onion, targets)):
+                checks[url] = res
+    for loc in locs:
+        url = loc.get("slug") or f"http://{loc.get('fqdn', '')}"
+        note = f"available={loc.get('available')} type={loc.get('type') or 'DLS'}"
+        v = checks.get(url)
+        if v is not None:
+            note += (f" | verify: {v['status']} {v.get('title', '')[:60]}"
+                     if v.get("status") else f" | verify: offline ({v.get('error', '')[:50]})")
+        elif do_verify:
+            note += " | verify: skipped (cap)"
+        rows.append({"engine": "ransomware.live", "type": loc.get("type") or "DLS",
+                     "name": loc.get("fqdn", ""), "url": url, "snippet": note})
+
+    if not include_victims:
+        return [{"engine": "ransomware.live", "status": "ok", "results": rows}]
+    victims, verr = _rl_victims(g.get("name", name))
+    if verr:
+        rows.append({"engine": "ransomware.live", "type": "note", "name": "victims skipped",
+                     "url": "", "snippet": verr})
+    for v in victims[:limit]:
+        rows.append({
+            "engine": "ransomware.live", "type": "victim",
+            "name": (v.get("victim") or "")[:80], "url": "",
+            "snippet": f"{v.get('country') or '?'} | {v.get('activity') or '?'} | "
+                       f"{str(v.get('attackdate') or '')[:10]}",
+        })
+    return [{"engine": "ransomware.live", "status": "ok", "total": len(victims), "results": rows}]
+
+
 # ── two-phase recon: clearnet first, then Tor ───────────────────────────────
 
 def _repo_root() -> Path:
@@ -701,6 +818,20 @@ def main() -> int:
     b.add_argument("domain")
     b.add_argument("--json", action="store_true")
 
+    rn = sub.add_parser("ransom", help="leak-site profile + current DLS onions (ransomware.live)")
+    rn.add_argument("name", help="group name, e.g. lockbit / qilin / krybit")
+    rn.add_argument("--verify", action="store_true", help="fetch each .onion via Tor and report status/title")
+    rn.add_argument("--limit", type=int, default=10, help="victims to list")
+    rn.add_argument("--wait", action="store_true", help="wait 60s and retry if rate limited")
+    rn.add_argument("--verify-max", type=int, default=3, help="max onions to verify (default 3)")
+    rn.add_argument("--victims", action="store_true",
+                    help="also list recent victims (a second API call; 1 request/minute limit)")
+    rn.add_argument("--json", action="store_true")
+
+    vf = sub.add_parser("verify", help="check that an .onion resolves and report its title")
+    vf.add_argument("url")
+    vf.add_argument("--json", action="store_true")
+
     sub.add_parser("sources", help="list configured search sources")
     sub.add_parser("engines", help="show backend status")
 
@@ -717,6 +848,23 @@ def main() -> int:
 
     if a_args.cmd == "breach":
         emit(breach(a_args.domain), as_json=a_args.json, title=a_args.domain)
+        return 0
+
+    if a_args.cmd == "ransom":
+        emit(ransom(a_args.name, do_verify=a_args.verify, limit=a_args.limit,
+                    wait=a_args.wait, include_victims=a_args.victims,
+                    verify_max=a_args.verify_max),
+             as_json=a_args.json, title=a_args.name)
+        return 0
+
+    if a_args.cmd == "verify":
+        v = verify_onion(a_args.url)
+        block = {"engine": "verify", "status": "ok" if v.get("status") else "offline",
+                 "results": [{"engine": "verify", "type": "onion", "name": a_args.url,
+                              "url": a_args.url,
+                              "snippet": (f"{v['status']} {v.get('title', '')}" if v.get("status")
+                                          else (v.get("error") or "unreachable"))}]}
+        emit([block], as_json=a_args.json, title=a_args.url)
         return 0
 
     if a_args.cmd == "sources":

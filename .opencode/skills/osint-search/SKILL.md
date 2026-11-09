@@ -12,6 +12,8 @@ scripts/osintsearch.py recon   <target>   # phase 1 clearnet, then phase 2 Tor
 scripts/osintsearch.py search  <query>    # Lyzem + Telegago + X, then curl the top pages
 scripts/osintsearch.py actor   <handle>   # CTIWatch actor profile
 scripts/osintsearch.py monitor <channel>  # public Telegram preview (t.me/s/...)
+scripts/osintsearch.py ransom  <group>    # current leak-site onions (ransomware.live)
+scripts/osintsearch.py verify  <onion>    # is it reachable, and does the title match?
 scripts/osintsearch.py breach  <domain>   # infostealer credential exposure (free)
 scripts/osintsearch.py sources            # list configured search sources
 scripts/osintsearch.py engines            # which backends are live right now
@@ -60,6 +62,32 @@ python3 scripts/osintsearch.py sources
 
 Runtime `--dork` entries apply to that command only; they are not written back to `sources.json`.
 Direct adapters (`lyzem`, `ctiwatch`) are the only parts that need Python, because they parse HTML.
+
+## Leak-site lookup and onion verification
+
+Never hardcode a leak-site address. Resolve it, then verify it.
+
+```bash
+python3 scripts/osintsearch.py ransom krybit                 # group + current DLS onions
+python3 scripts/osintsearch.py ransom krybit --verify        # also fetch each onion via Tor
+python3 scripts/osintsearch.py ransom krybit --victims       # + recent victims (2nd API call)
+python3 scripts/osintsearch.py verify http://<addr>.onion    # status + title only
+```
+
+| Flag | Effect |
+|---|---|
+| `--verify` | fetches each listed onion through the OpenTor transport and reports status + page title |
+| `--verify-max N` | cap how many onions are verified (default 3; runs 3 in parallel) |
+| `--victims` | also lists recent victims — a **second** API call, so it may hit the rate limit |
+| `--wait` | sleeps 60 s and retries once if ransomware.live returns 429 |
+
+⚠️ `api.ransomware.live` allows **1 request per minute**. The default path makes a single call
+(group + DLS addresses) so it normally succeeds; `--victims` adds a second call and will often return
+`rate limited`, which is reported rather than silently dropped.
+
+⚠️ A 200 does not prove identity. `verify` reports the **title** so you can compare it with the expected
+brand; cross-check the address against a second source (dark.fail, press reporting, the group's own page)
+before entering anything.
 
 ## Breach exposure — Hudson Rock (free, keyless)
 
