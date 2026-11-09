@@ -12,6 +12,7 @@ scripts/osintsearch.py recon   <target>   # phase 1 clearnet, then phase 2 Tor
 scripts/osintsearch.py search  <query>    # Lyzem + Telegago + X, then curl the top pages
 scripts/osintsearch.py actor   <handle>   # CTIWatch actor profile
 scripts/osintsearch.py monitor <channel>  # public Telegram preview (t.me/s/...)
+scripts/osintsearch.py breach  <domain>   # infostealer credential exposure (free)
 scripts/osintsearch.py sources            # list configured search sources
 scripts/osintsearch.py engines            # which backends are live right now
 ```
@@ -59,6 +60,30 @@ python3 scripts/osintsearch.py sources
 
 Runtime `--dork` entries apply to that command only; they are not written back to `sources.json`.
 Direct adapters (`lyzem`, `ctiwatch`) are the only parts that need Python, because they parse HTML.
+
+## Breach exposure — Hudson Rock (free, keyless)
+
+For defensive posture and supply-chain review:
+
+```bash
+python3 scripts/osintsearch.py breach stlukes.com.ph
+python3 scripts/osintsearch.py breach example.com --json
+```
+
+Returns, per domain: total credentials in stealer logs, employee/user/third-party split, last
+compromise dates, stealer families, the endpoints the credentials were captured against, and the
+top third-party email domains seen.
+
+Two things to keep straight when reporting:
+
+- **Provenance matters.** Entries carrying stealer families and dates are genuine infostealer logs;
+  entries with none of those fields are usually combolist/credential-stuffing data of a different
+  origin. Do not treat the two as equivalent.
+- **Correlation is not causation.** Recent stealer logs on a company's login pages show an account
+  takeover path exists — not that they caused any particular breach.
+
+Output is aggregate only: counts, endpoint URLs, families, dates, password-strength buckets. No
+usernames, passwords or personal identifiers are ever returned by this API.
 
 ## Page fetch — SearXNG finds it, curl reads it
 

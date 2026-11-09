@@ -18,6 +18,7 @@ Usage
   python3 osintsearch.py search "CADT" --engines lyzem,telegago,x
   python3 osintsearch.py search "CADT breach" --engines x --time-range month
   python3 osintsearch.py actor DaOnlySpark
+  python3 osintsearch.py breach stlukes.com.ph   # infostealer exposure (free)
   python3 osintsearch.py monitor cadt_official --limit 20
   python3 osintsearch.py engines
 
@@ -420,6 +421,72 @@ def enrich(blocks: list[dict], *, count: int = 10, per_block: int = 3,
     return fetched
 
 
+# ── breach exposure via Hudson Rock (free, keyless, aggregate only) ──────────
+
+def breach_hudsonrock(domain: str) -> dict:
+    """Infostealer-log exposure for a domain. Counts, endpoints, families, dates.
+
+    Hudson Rock returns aggregates only — no usernames, passwords or personal identifiers.
+    """
+    url = ("https://cavalier.hudsonrock.com/api/json/v2/osint-tools/"
+           f"search-by-domain?domain={urllib.parse.quote(domain)}")
+    try:
+        d = _get_json(url)
+    except Exception as e:  # noqa: BLE001
+        return {"engine": "hudsonrock", "status": f"error ({e})", "results": []}
+
+    total = d.get("total") or 0
+    rows: list[dict] = [
+        {"engine": "hudsonrock", "type": "summary",
+         "name": f"{total} credentials in stealer logs",
+         "url": "",
+         "snippet": (f"employees={d.get('employees', 0)}, users={d.get('users', 0)}, "
+                     f"third_parties={d.get('third_parties', 0)}")},
+    ]
+    for label, key in (("last employee compromise", "last_employee_compromised"),
+                       ("last user compromise", "last_user_compromised")):
+        if d.get(key):
+            rows.append({"engine": "hudsonrock", "type": "date", "name": label,
+                         "url": "", "date": str(d[key])[:10]})
+
+    fams = d.get("stealerFamilies") or {}
+    for name, count in sorted(((k, v) for k, v in fams.items() if k != "total"),
+                              key=lambda kv: -kv[1])[:6]:
+        rows.append({"engine": "hudsonrock", "type": "stealer", "name": name,
+                     "url": "", "snippet": f"{count} records"})
+
+    endpoints = []
+    for bucket in ("employees_urls", "clients_urls", "all_urls"):
+        endpoints.extend((d.get("data") or {}).get(bucket) or [])
+    seen: set[str] = set()
+    for e in sorted(endpoints, key=lambda x: -(x.get("occurrence") or 0)):
+        u = e.get("url") or ""
+        if not u or u in seen:
+            continue
+        seen.add(u)
+        rows.append({"engine": "hudsonrock", "type": "endpoint", "name": u,
+                     "url": u, "snippet": f"{e.get('occurrence', 0)} log occurrences"})
+        if len([r for r in rows if r["type"] == "endpoint"]) >= 6:
+            break
+
+    for t in (d.get("thirdPartyDomains") or [])[:4]:
+        rows.append({"engine": "hudsonrock", "type": "third-party domain",
+                     "name": t.get("domain", ""), "url": "",
+                     "snippet": f"{t.get('occurrence', 0)} occurrences"})
+
+    return {"engine": "hudsonrock", "status": "ok", "total": total, "results": rows}
+
+
+def _get_json(url: str, *, timeout: int = 45):
+    req = urllib.request.Request(url, headers={"User-Agent": UA})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8", errors="ignore"))
+
+
+def breach(domain: str) -> list[dict]:
+    return [breach_hudsonrock(domain)]
+
+
 # ── two-phase recon: clearnet first, then Tor ───────────────────────────────
 
 def _repo_root() -> Path:
@@ -630,6 +697,10 @@ def main() -> int:
     r.add_argument("--json", action="store_true")
     r.add_argument("--tor", action="store_true", help="route phase-1 direct fetches via Tor")
 
+    b = sub.add_parser("breach", help="infostealer credential exposure for a domain (Hudson Rock)")
+    b.add_argument("domain")
+    b.add_argument("--json", action="store_true")
+
     sub.add_parser("sources", help="list configured search sources")
     sub.add_parser("engines", help="show backend status")
 
@@ -642,6 +713,10 @@ def main() -> int:
         print(f"ctiwatch   exact /threats/<handle>   -> ok (keyword search not usable)")
         print(f"monitor    keyless public previews   -> ok")
         print(f"tor        on for --tor")
+        return 0
+
+    if a_args.cmd == "breach":
+        emit(breach(a_args.domain), as_json=a_args.json, title=a_args.domain)
         return 0
 
     if a_args.cmd == "sources":

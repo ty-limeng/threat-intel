@@ -58,6 +58,16 @@ python3 .opencode/skills/open-tor/scripts/opentor.py renew                      
 
 `--mode` is one of `threat_intel | ransomware | personal_identity | corporate` and controls which engines are preferred and the report structure to produce. `--format` supports `json | csv | stix | misp | text` for exporting findings into other TI tooling.
 
+### Dark web source inventory
+
+12 onion search engines are wired (Ahmia, Ahmia-clearnet, OnionLand, Amnesia, Torland, Excavator, Onionway,
+Tor66, OSS, Torgol, TheDeepSearches, DuckDuckGo-Tor); typically 2–4 respond and the rest time out. Torch
+(configured in SearXNG) and Haystak are dead as of 2026-11-09 — do not add them.
+
+Leak-site aggregators are **clearnet, not dark web**: `ransomware.live`, `ransomlook.io` and ransomwatch
+(`posts.json`). They are used manually via `curl` today. `dark.fail` is for verifying onion addresses, not
+searching. Full table, status and usage rules: `docs/darkweb-sources.md`.
+
 ### Investigation workflow (always clearnet first)
 
 OpenTor's own operating rule, and the one to follow for every investigation in this repo:
@@ -109,6 +119,7 @@ Backend reality (do not overstate it in reports):
 - **X** — `x.com/search` is login-walled; searched via a SearXNG `site:x.com` dork. Returns permalinks + index snippets, not tweet bodies.
 - **CTIWatch** — actor profiles at `/threats/<handle>`; keyword search does not work headlessly, so `actor` is an exact lookup.
 - **Sources** — SearXNG is the general index; `sources.json` holds the `site:` dorks (telegram, x on by default; pastebin, rentry, github, telegra.ph, controlc, doxbin off). Add a site there or pass `--dork site:example.com`; direct adapters exist only for Lyzem and CTIWatch, which need custom HTML parsing.
+- **Breach exposure** — `osintsearch.py breach <domain>` queries Hudson Rock (free, keyless) for infostealer-log exposure: credential counts, employee/user/third-party split, compromise dates, stealer families, captured endpoints, third-party domains. Aggregate only — never usernames or passwords. Report provenance: entries with dates/families are stealer logs; entries without are likely combolist data.
 - **curl** — fetches the top result pages (title + ~700-char excerpt). Skips `.onion`, login-walled hosts and CSAM-denylisted hits; 15 s per URL, 3 MB cap. A 200 does not imply the content is complete — paywalls and JS-only pages return shells.
 - **monitor** — `t.me/s/<channel>` public previews, keyless, with timestamps.
 
