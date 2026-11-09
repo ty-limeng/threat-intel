@@ -58,15 +58,16 @@ python3 .opencode/skills/open-tor/scripts/opentor.py renew                      
 
 `--mode` is one of `threat_intel | ransomware | personal_identity | corporate` and controls which engines are preferred and the report structure to produce. `--format` supports `json | csv | stix | misp | text` for exporting findings into other TI tooling.
 
-### Dark web source inventory
+### Dark web — manual-visit appendix
 
-12 onion search engines are wired (Ahmia, Ahmia-clearnet, OnionLand, Amnesia, Torland, Excavator, Onionway,
-Tor66, OSS, Torgol, TheDeepSearches, DuckDuckGo-Tor); typically 2–4 respond and the rest time out. Torch
-(configured in SearXNG) and Haystak are dead as of 2026-11-09 — do not add them.
+`docs/darkweb-sources.md` is the appendix for sites opened by hand: search engines, directories, link
+verification, leak-site trackers, journalism/archives, and the exclusions. Use it when a case needs a manual
+look rather than the pipeline.
 
-Leak-site aggregators are **clearnet, not dark web**: `ransomware.live`, `ransomlook.io` and ransomwatch
-(`posts.json`). They are used manually via `curl` today. `dark.fail` is for verifying onion addresses, not
-searching. Full table, status and usage rules: `docs/darkweb-sources.md`.
+Pipeline facts stay here: 12 onion engines are wired and typically 2–4 respond; Torch and Haystak are dead
+(2026-11-09) — do not add them. `ransomware.live`, `ransomlook.io` and ransomwatch are **clearnet
+aggregators**, not dark web; they provide leak-site onion addresses for manual visits. Always verify an onion
+address against two sources (`dark.fail` is one) before opening it.
 
 ### Investigation workflow (always clearnet first)
 

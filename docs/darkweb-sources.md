@@ -1,93 +1,114 @@
-# Dark web sources — what each is for, and what this pipeline uses
+# Dark web appendix — sites for manual visits
 
-**Status as of 2026-11-09.** Companion to `AGENTS.md` and `README.md`. This file exists so nobody re-adds a
-dead engine or treats a search-index hit as evidence.
+**Purpose:** a visibility list of dark-web and adjacent sites you sometimes need to open by hand, outside
+the automated pipeline. Pipeline internals (engines, dorks, status codes) live in `README.md` and
+`AGENTS.md`; this file is the "where do I go when I need to look myself" appendix.
 
-## 1. What the pipeline actually queries (onion, via OpenTor)
+**Addresses:** deliberately **not** listed except where verified in this workspace (see §8). Onion addresses
+rotate and are squatted constantly — take them from `dark.fail` (or the group's own leak-site page) and
+verify before entering anything.
 
-`opentor.py search` fans out to these 12 engines in parallel. Typical result: **2–4 respond, the rest time
-out.** All hits arrive with a confidence score; anything at **0.05 is floor-score noise** (marketplace
-banners, directory pages, link ads) and must not be reported as a finding.
+---
 
-| Engine | What it is / used for | Notes |
-|---|---|---|
-| **Ahmia** | curated onion index with a content blacklist; the most reliable general onion search | best first query |
-| **Ahmia-clearnet** | Ahmia's clearnet mirror endpoint | same index, reachable without onion routing to Ahmia |
-| **OnionLand** | broad onion search index | noisy, occasional relevant hits |
-| **Tor66** | onion search + category browsing | noisy; useful for "directory" style results |
-| **Excavator** | onion search with heavy advertising | historically the most responsive; results are mostly ads at floor score |
-| **DuckDuckGo-Tor** | DuckDuckGo's onion endpoint | general web + onion, no JS |
-| **Amnesia** | onion directory with categories (markets, forums, hosting) | not a search engine; category pages only |
-| **Torland** | onion link index | low reliability |
-| **Onionway** | onion search / directory | low reliability |
-| **OSS** | onion search | low reliability |
-| **Torgol** | onion search | low reliability |
-| **TheDeepSearches** | onion meta-search | low reliability; **not** "DeepSearch" from consumer lists |
+## 1. Search and discovery — finding onion sites
 
-**Coverage reality:** these engines do not index victim names. For a company or actor, they surface
-marketplace/forum home pages at best — the name match is what you must verify by fetching the page, not the
-score.
-
-## 2. Configured but not working
-
-| Source | Where configured | Status 2026-11-09 |
-|---|---|---|
-| **Torch** | `tools/searxng/core-config/settings.yml` (`name: torch`, category `onions`) | ❌ `proxy error` — the configured onion does not respond |
-| **Haystak** | not integrated | ❌ offline on both tests (03 Nov and 09 Nov) |
-
-Do not add these to OpenTor until they respond. A permanently failing engine wastes a query slot and
-distorts the "engines responding" count.
-
-## 3. Clearnet sources used around the dark-web leg
-
-These are **not** dark web, but they are what makes dark-web work useful.
-
-| Source | Access | What it is used for | In pipeline? |
+| Site | Network | Use it for | Notes |
 |---|---|---|---|
-| **ransomware.live** | free JSON API | leak-site claims, group pages, victim lists, DLS onion addresses | ❌ coded — used manually via `curl` |
-| **ransomlook.io** | free JSON API (`/api/groups`) | independent leak-site/group tracker — good cross-check against ransomware.live | ❌ not used |
-| **ransomwatch** (`posts.json`) | raw JSON on GitHub | ~16k leak-site posts, greppable offline; good for "has this group ever posted X" | ❌ coded — used manually |
-| **dark.fail** | clearnet HTML | **address verification** for onion links; cited in OpenTor's own comments as the source of verified addresses | ❌ referenced only |
-| **Hudson Rock Cavalier** | free API, keyless | infostealer credential exposure by domain — the only free third-party breach source | ✅ `osintsearch.py breach` |
-| **DarkOwl Vision** | commercial | darknet content search at scale | ❌ licence required, not integrable |
+| **Ahmia** | onion + clearnet | general onion search, has a content blacklist | most reliable; also used by the pipeline |
+| **OnionLand** | onion | broad onion search | noisy; good for breadth |
+| **Tor66** | onion | search + category browsing | directory-style results |
+| **Excavator** | onion | onion search | heavy advertising; results often ads |
+| **DuckDuckGo** | onion | clearnet search over Tor, no JS | `/html/` endpoint works without JS |
+| **BlankSearch** | onion | clearnet search via Tor | alternative to DDG |
+| **OnionFind** | onion | finding live onion sites | user-friendly; unverified here |
+| **Torch** | onion | historically maximum coverage | **dead** — tested offline repeatedly |
+| **Haystak** | onion | verified-site index | **dead** — offline on 2026-11-03 and 2026-11-09 |
+| **TorDex** | onion | large uncensored index | unverified; high dead-link rate |
+| **Not Evil** | onion | uncensored search | unverified; intermittent |
+| **DarkSearch** | clearnet API | automation/integration | API-first; unverified |
+| **Just Onion** | onion | directory browsing | unverified |
+| **DeepSearch** | onion | deep indexing | unverified; **not** the pipeline's `TheDeepSearches` |
 
-## 4. Deliberately excluded
+## 2. Directories and link verification — the step that prevents phishing
+
+| Site | Network | Use it for | Notes |
+|---|---|---|---|
+| **dark.fail** | clearnet | canonical/verified onion addresses for major services and leak sites | **use this before typing any onion** |
+| **onion.live** | clearnet | onion mirror listings with status | useful second opinion; some stale entries |
+| **The Hidden Wiki** | onion | broad link directory | heavily stale and cloned — never use as an address source |
+| **OnionWiki** | onion | large directory of onion links | stale; many unsafe or dead |
+
+> Rule: two independent sources must agree on an address before you open it. A single directory listing is
+> not verification.
+
+## 3. Ransomware and leak-site tracking (clearnet, verified reachable)
+
+| Site | Network | Use it for |
+|---|---|---|
+| **ransomware.live** | clearnet + JSON API | group profiles, victim lists, current DLS onion per group |
+| **ransomlook.io** | clearnet + JSON API | independent tracker — cross-check against ransomware.live |
+| **ransomwatch** (`posts.json`) | clearnet raw JSON | ~16k historical leak-site posts, greppable offline |
+
+These give you the leak site's **address**; the DLS itself is onion and is visited manually.
+
+## 4. News, journalism and whistleblowing
+
+| Site | Network | Use it for | Notes |
+|---|---|---|---|
+| **BBC** mirror | onion | news access where the clearnet site is blocked | read-only |
+| **ProPublica** | onion | investigative reporting | read-only |
+| **SecureDrop** | onion | submitting documents to newsrooms | only if you are a source — never for research |
+| **CIA** tip line | onion | official anonymous reporting channel | read-only |
+
+## 5. Research and archives
+
+| Site | Network | Use it for | Notes |
+|---|---|---|---|
+| **Sci-Hub** | onion/clearnet | academic papers | copyright-sensitive; cite the paper, not the mirror |
+| **Imperial Library** | onion | large book/research collection | unverified provenance |
+| **archive.today** | clearnet/onion | permanent page snapshots — invaluable when a leak page is taken down | use for evidence capture |
+| **Tor Metrics** | clearnet | official Tor network statistics | for context in reports (users, relays) |
+
+## 6. Communication and privacy tooling — *not* investigation sources
+
+Listed for completeness because they appear in every "dark web sites" article. They are personal
+infrastructure, not intelligence targets, and this pipeline does not use them.
+
+`ProtonMail` · `Riseup` · `Keybase` · `Tunnels` · `Elude` · `Mailpile` · `ZeroBin` ·
+`Wasabi Wallet` · `Blockchain.info` · `Facebook onion`
+
+## 7. Deliberately excluded
 
 | Category | Examples | Why |
 |---|---|---|
 | Marketplaces | Awazon, Vortex, SimplAct | trading stolen goods; not an intelligence source, and adds legal exposure |
-| Anonymous forums | Tenebris and similar | no reliable search; membership is the barrier, not the index |
-| Directories | The Hidden Wiki, OnionWiki, onion.live | large but stale; high rate of dead or squatted links |
-| Email/paste/wallet services | ProtonMail, ZeroBin, Wasabi | infrastructure, not intelligence |
-| "Best dark web sites" listicles | PrivacySavvy etc. | consumer browsing guides, not CTI catalogues; most entries are markets or mirrors |
+| Anonymous forums | Tenebris and similar | membership is the barrier; no reliable public search |
+| Paste sites | ZeroBin and similar | covered by clearnet paste dorks already |
+| "Best dark web sites" listicles | PrivacySavvy etc. | consumer browsing guides; most entries are markets or dead mirrors |
 
-## 5. Rules for using this layer
+## 8. Addresses verified in this workspace
 
-1. **Verify before trusting an onion address.** Onion-squatting is the standard phishing tactic. Prefer
-   `dark.fail`, the group's own leak-site page from ransomware.live, or a second independent source.
-2. **A 0.05 score means nothing.** Treat every floor-score result as an advertisement until the page itself
-   is fetched and read.
-3. **Absence is not evidence.** Dead engines and partial indexes mean "not found here", never "does not exist".
-4. **Fetch, don't scrape broadly.** `opentor.py fetch <onion>` for a specific page; `crawl` only when mapping
-   a known site.
-5. **Never download victim data.** Record claim, group, date, onion URL, screenshot hash.
-6. **Content blacklist applies.** If results surface CSAM or similar, stop and report the encounter without
-   reproducing it.
+Only these have been fetched successfully here (2026-11-03 / 2026-11-09):
 
-## 6. Commands
+| Service | Address | Last status |
+|---|---|---|
+| Ahmia | `juhanurmihxlp77nkq76byazcldy2hlmovfu2epvl5ankdibsot4csyd.onion` | ✅ 200 |
+| DuckDuckGo | `duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion` | ✅ 200 |
+| PwnForums | `pwnfrm7rbf6kyerigxi677lcz5ifmoagdbqqknwdu2by27wfdst5qmqd.onion` | ✅ 200 (members-only; 56-char — the 55-char address in VECERT's April post is invalid) |
+| Torch | `xmh57jrzrnw6insl…` | ❌ offline |
+| Haystak | `haystak5njsmn2hqkewecpaxetahtwhsbsa64jom2k22z5afxhnpxfid…` | ❌ offline |
 
-```bash
-# search all 12 onion engines
-python3 .opencode/skills/open-tor/scripts/opentor.py search "actor or victim" --mode threat_intel --max 20
+Everything else on this page: obtain the address from `dark.fail`, verify, then open.
 
-# fetch one onion page
-python3 .opencode/skills/open-tor/scripts/opentor.py fetch "http://<address>.onion/" --json
+## 9. Manual-visit checklist
 
-# rotate circuit before a new session
-python3 .opencode/skills/open-tor/scripts/opentor.py renew
-
-# clearnet leak-site checks (manual today)
-curl -s "https://api.ransomware.live/v2/searchvictims/<term>"
-curl -s "https://www.ransomlook.io/api/groups"
-curl -sL "https://raw.githubusercontent.com/joshhighet/ransomwatch/main/posts.json"
-```
+1. **Tor Browser**, current version — not a proxied normal browser, if you intend to interact.
+2. **Verify the address** against two sources before loading it.
+3. **Assume every mirror is a clone.** Never type real credentials; never reuse a handle, email or password.
+4. **Capture before acting:** URL, timestamp, screenshot, page source, and the onion address you actually used.
+5. **Do not download victim datasets.** Record the claim, the group, the date and whether the listing was
+   reachable.
+6. **Stop on illegal content.** If a result or page surfaces CSAM or similar, close it, do not fetch further,
+   and report the encounter without reproducing the material.
+7. **Label findings:** a page you opened is `✓ Observed`; anything you only saw in an index snippet is
+   `❓ Uncertain`.

@@ -51,7 +51,7 @@ All published ports bind to localhost only — nothing is reachable from outside
 | `.opencode/skills/open-tor/` | Vendored [OpenTor](https://github.com/vichhka-git/OpenTor) (MIT) — Tor transport, 12 dark-web search engines, crawl, IOC extraction |
 | `.opencode/skills/osint-search/` | Public-source OSINT — SearXNG dorks (`sources.json`), Lyzem + CTIWatch direct adapters, channel preview monitor, `curl` page enrichment |
 | `tools/searxng/` | Self-hosted SearXNG (core + valkey + tor 0.4.9.15), JSON API on `127.0.0.1:8888`; Tor config in `tor-config/torrc` |
-| `docs/darkweb-sources.md` | What each onion search engine is for, which are dead, and the rules for using them |
+| `docs/darkweb-sources.md` | **Manual-visit appendix** — dark-web search engines, directories, leak tracking, archives, and address-verification rules (pipeline internals stay in this README) |
 | `investigations/` | Case reports, evidence and inputs — **gitignored**, kept local only |
 | `AGENTS.md` | Operating rules for the agent (workflow, reporting standard, tool notes) |
 | `opencode.jsonc` | Permissions: skill/shell allow-list, `sudo`/`docker` require approval |
@@ -124,8 +124,8 @@ evidence, and what changed are all stated.
   `searxng-core`.
 - `docker compose up -d tor` recreates only Tor; the control password is injected from
   `tools/searxng/.env`.
-- Onion search coverage and per-engine status are documented in `docs/darkweb-sources.md` — Torch and
-  Haystak are currently dead, and floor-score (0.05) hits are advertising, not findings.
+- For sites you open by hand (search engines, directories, leak trackers, archives) see the appendix
+  `docs/darkweb-sources.md`; it also carries the address-verification rules and the currently dead mirrors.
 
 ## Security and privacy
 
