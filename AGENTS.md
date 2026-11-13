@@ -89,7 +89,13 @@ Raw data is reported before interpretation (raw value → formatted value → la
 
 ### Safety
 
-OpenTor has a non-disableable content blacklist (CSAM/illegal content). Tor itself now runs as the `searxng-tor` container, so no sudo is needed to start it; sudo is only needed for host-level installs. Always ask the user for a password rather than assuming access; never retry a permission-denied command without asking first.
+OpenTor has a non-disableable content blacklist (CSAM/illegal content). It is keyword/token heuristic,
+not a guarantee: live index results advertise with euphemisms and venue names, so listings can slip
+through. Treat filtered output as best-effort, never open a result that looks like it advertises
+abuse, and report the gap rather than working around it. Local additions on 2026-11-13 block the
+euphemisms observed in a live `search` run. Tor itself now runs as the `searxng-tor` container, so no
+sudo is needed to start it; sudo is only needed for host-level installs. Always ask the user for a
+password rather than assuming access; never retry a permission-denied command without asking first.
 
 ## Public-source OSINT — OSINT Search (`.opencode/skills/osint-search/`)
 

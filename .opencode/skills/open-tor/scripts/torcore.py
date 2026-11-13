@@ -92,6 +92,12 @@ _CONTENT_BLACKLIST: frozenset[str] = frozenset({
     "kids sex", "kids porn", "kids nude",
     "child rape", "child torture", "child murder",
     "minor rape",
+    # euphemisms observed in live index results (2026-11-13) — the plain
+    # acronym/venue names are what these listings actually advertise with
+    "only kids", "baby tube", "babytube", "kid tube", "kidtube",
+    "kids tube", "kidstube", "child tube", "childtube",
+    "cp platform", "cp video", "cp videos", "best cp", "cp content",
+    "цп",
 })
 
 _TOKEN_PAIRS: tuple[tuple[str, str], ...] = (
@@ -99,7 +105,20 @@ _TOKEN_PAIRS: tuple[tuple[str, str], ...] = (
     ("minor", "rape"), ("minor", "torture"),
     ("kids", "rape"), ("kids", "sex"), ("kids", "porn"), ("kids", "child"),
     ("baby", "rape"), ("infant", "rape"), ("teen", "rape"), ("snuff", "live"),
+    # streaming/tube venue names paired with a minor term
+    ("kids", "video"), ("kids", "videos"), ("kids", "tube"), ("kids", "stream"),
+    ("kid", "tube"), ("kid", "video"), ("kid", "porn"),
+    ("child", "tube"), ("child", "video"), ("child", "stream"),
+    ("baby", "tube"), ("toddler", "video"),
+    ("only", "kids"),  # hyphen/punctuation variants of "only kids"
 )
+
+# acronyms that are only unsafe when co-occurring with one of these venue words;
+# matched on whole tokens so "cp" inside a URL or word cannot trigger a block
+_CONTENT_ACRONYM_VENUES: frozenset[str] = frozenset({
+    "platform", "site", "video", "videos", "gallery", "content",
+    "market", "marketplace", "tube", "stream", "collection", "archive",
+})
 
 
 def is_content_safe(text: str) -> bool:
@@ -115,6 +134,8 @@ def is_content_safe(text: str) -> bool:
             return False
     tokens = set(re.findall(r"[a-z]+", lower))
     if any(a in tokens and b in tokens for a, b in _TOKEN_PAIRS):
+        return False
+    if "cp" in tokens and (tokens & _CONTENT_ACRONYM_VENUES):
         return False
     return True
 
