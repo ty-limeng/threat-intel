@@ -99,7 +99,7 @@ password rather than assuming access; never retry a permission-denied command wi
 
 ## Public-source OSINT — OSINT Search (`.opencode/skills/osint-search/`)
 
-Lean, keyless, stdlib-only. Two files (`SKILL.md` + `scripts/osintsearch.py`), no third-party bundle. For actor/leak channels, ransomware victim feeds, and corroborating leak-site claims.
+Lean, stdlib-only. Two files (`SKILL.md` + `scripts/osintsearch.py`), no third-party bundle. Search is keyless; indicator enrichment (AbuseIPDB, VirusTotal, OTX) uses optional API keys from `.env`. For actor/leak channels, ransomware victim feeds, IOC reputation, and corroborating leak-site claims.
 
 The two-phase runner enforces the clearnet-then-Tor rule in one command:
 
@@ -117,6 +117,7 @@ Or query sources individually:
 python3 .opencode/skills/osint-search/scripts/osintsearch.py search "actor or domain" --engines lyzem,telegago,x --fetch 4
 python3 .opencode/skills/osint-search/scripts/osintsearch.py actor DaOnlySpark
 python3 .opencode/skills/osint-search/scripts/osintsearch.py monitor redpacketsecurity --limit 50
+python3 .opencode/skills/osint-search/scripts/osintsearch.py enrich 8.8.8.8       # AbuseIPDB + VT + OTX
 python3 .opencode/skills/osint-search/scripts/osintsearch.py engines
 ```
 
@@ -129,6 +130,7 @@ Backend reality (do not overstate it in reports):
 - **Address lookup** — `osintsearch.py darkfail <service>` reads dark.fail's curated directory (30 services) for onion addresses; `--verify` fetches them via Tor. Its own online/offline flag is stale — DuckDuckGo was marked offline while returning 200.
 - **Leak sites** — `osintsearch.py ransom <group>` resolves current DLS onions from `ransomware.live` (1 request/minute); `--verify` fetches each through OpenTor and reports status + title so the address can be checked against the expected brand. `osintsearch.py verify <onion>` does the same for a single address. Never hardcode a leak-site onion.
 - **Breach exposure** — `osintsearch.py breach <domain>` queries Hudson Rock (free, keyless) for infostealer-log exposure: credential counts, employee/user/third-party split, compromise dates, stealer families, captured endpoints, third-party domains. Aggregate only — never usernames or passwords. Report provenance: entries with dates/families are stealer logs; entries without are likely combolist data.
+- **Indicator enrichment** — `osintsearch.py enrich <ioc>` takes an IP, domain, URL or md5/sha1/sha256 (auto-detected, `--type` overrides) and queries three keyed providers: **AbuseIPDB** v2 (IPs only: abuse confidence, report counts, ISP, Tor flag), **VirusTotal** v3 (engine verdicts, identity, votes; free tier 4 req/min, 500/day) and **AlienVault OTX** (pulses, validation sources, passive DNS). Keys go in `.opencode/skills/osint-search/.env` (copy `.env.example`; repo-root `.env` is also read, real env vars win). A provider without a key reports `skipped`, and a keyed failure (`401`/`429`) only affects that block; `engines` shows which keys are loaded. Clearnet only — no `--tor`. Treat verdicts as evidence, not conclusions: VT hash lookups are exact but domain/URL lookups are not; AbuseIPDB scores are crowd-sourced and recency-weighted; an OTX pulse is a community submission to verify, not confirmation.
 - **curl** — fetches the top result pages (title + ~700-char excerpt). Skips `.onion`, login-walled hosts and CSAM-denylisted hits; 15 s per URL, 3 MB cap. A 200 does not imply the content is complete — paywalls and JS-only pages return shells.
 - **monitor** — `t.me/s/<channel>` public previews, keyless, with timestamps.
 

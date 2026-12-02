@@ -9,8 +9,9 @@ Backends
   ctiwatch  CTIWatch actor profile by handle (`/threats/<handle>`); their keyword
             search does not work headlessly, so this is an exact lookup
   monitor   t.me/s/<channel> public preview -> posts, timestamps, permalinks
+  enrich    AbuseIPDB + VirusTotal + AlienVault OTX reputation (optional API keys)
 
-Stdlib only. No API keys.
+Stdlib only. Keys are optional: providers without a key report `skipped`.
 
 Usage
   python3 osintsearch.py recon "DaOnlySpark"          # clearnet -> then Tor
@@ -22,18 +23,28 @@ Usage
   python3 osintsearch.py darkfail duckduckgo    # address lookup via dark.fail
   python3 osintsearch.py verify http://<addr>.onion
   python3 osintsearch.py breach stlukes.com.ph   # infostealer exposure (free)
+  python3 osintsearch.py enrich 8.8.8.8          # IP/domain/URL/hash reputation
   python3 osintsearch.py monitor cadt_official --limit 20
   python3 osintsearch.py engines
 
 Environment
-  SEARXNG_URL     default http://127.0.0.1:8888
-  TG_TOR_PROXY    default socks5h://127.0.0.1:9050 (used only with --tor)
+  SEARXNG_URL          default http://127.0.0.1:8888
+  TG_TOR_PROXY         default socks5h://127.0.0.1:9050 (used only with --tor)
+  ABUSEIPDB_API_KEY    AbuseIPDB v2 (IP reputation)
+  VIRUSTOTAL_API_KEY   VirusTotal v3 (alias: VT_API_KEY)
+  OTX_API_KEY          AlienVault OTX (alias: ALIENVAULT_OTX_API_KEY)
+  OSINT_ENV            optional explicit path to the .env file to read
+
+Keys are read from .env in this skill's directory, the repo root, or the cwd;
+real environment variables always take precedence.
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
 import html
+import ipaddress
 import json
 import os
 import re
@@ -490,6 +501,345 @@ def breach(domain: str) -> list[dict]:
     return [breach_hudsonrock(domain)]
 
 
+# ── indicator enrichment: AbuseIPDB · VirusTotal · AlienVault OTX ────────────
+# Keyed APIs. A provider without a key is reported as `skipped`, never an error.
+# Clearnet only: all three treat Tor exit traffic as suspicious, so no --tor here.
+
+SKILL_ENV = Path(__file__).resolve().parents[1] / ".env"
+PLACEHOLDER_VALUES = ("", "your_key_here", "change-me", "changeme", "none", "null")
+
+
+def _load_dotenv() -> None:
+    """Read KEY=VALUE lines from .env files. Real environment variables win."""
+    candidates: list[Path] = []
+    if os.getenv("OSINT_ENV"):
+        candidates.append(Path(os.environ["OSINT_ENV"]))
+    candidates += [SKILL_ENV, _repo_root() / ".env", Path.cwd() / ".env"]
+    for path in candidates:
+        try:
+            lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, _, val = line.partition("=")
+            key = key.strip().removeprefix("export ").strip()
+            val = val.strip().strip('"').strip("'")
+            if key and key not in os.environ:
+                os.environ[key] = val
+
+
+def _api_key(*names: str) -> str | None:
+    """First non-empty, non-placeholder value among the given env var names."""
+    for n in names:
+        v = (os.environ.get(n) or "").strip()
+        if v.lower() not in PLACEHOLDER_VALUES and not v.startswith("<"):
+            return v
+    return None
+
+
+def _api_call(url: str, *, headers: dict | None = None, timeout: int = 30):
+    """GET JSON with auth headers -> (data, None) or (None, short error)."""
+    req = urllib.request.Request(
+        url, headers={"User-Agent": UA, "Accept": "application/json", **(headers or {})})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read().decode("utf-8", errors="ignore")), None
+    except urllib.error.HTTPError as e:
+        detail = ""
+        try:
+            body = json.loads(e.read().decode("utf-8", errors="ignore"))
+            err = body.get("error") or body.get("message") or ""
+            detail = err.get("message", "") if isinstance(err, dict) else str(err)
+        except Exception:  # noqa: BLE001
+            pass
+        if e.code == 401:
+            return None, "401 unauthorized — check the API key"
+        if e.code == 403:
+            return None, "403 forbidden — key has no access to this endpoint"
+        if e.code == 404:
+            return None, "404 not found — indicator unknown to this provider"
+        if e.code == 429:
+            return None, "429 rate limited — retry later"
+        return None, f"{e.code} {e.reason}" + (f": {detail[:120]}" if detail else "")
+    except Exception as e:  # noqa: BLE001
+        return None, f"request failed ({e})"
+
+
+def indicator_kind(v: str) -> str:
+    """Classify an indicator as ipv4|ipv6|domain|url|md5|sha1|sha256|unknown."""
+    v = v.strip().strip("<>")
+    if re.fullmatch(r"[0-9a-fA-F]{64}", v):
+        return "sha256"
+    if re.fullmatch(r"[0-9a-fA-F]{40}", v):
+        return "sha1"
+    if re.fullmatch(r"[0-9a-fA-F]{32}", v):
+        return "md5"
+    try:
+        return "ipv6" if ipaddress.ip_address(v).version == 6 else "ipv4"
+    except ValueError:
+        pass
+    if re.match(r"^https?://", v, re.I):
+        return "url"
+    if re.fullmatch(r"(?=.{1,253}$)([a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}",
+                    v, re.I):
+        return "domain"
+    return "unknown"
+
+
+def _iso(ts) -> str:
+    try:
+        return time.strftime("%Y-%m-%d", time.gmtime(int(ts)))
+    except (TypeError, ValueError, OSError):
+        return ""
+
+
+def _row(engine: str, kind: str, name: str, snippet: str = "", url: str = "",
+         date: str = "") -> dict:
+    r = {"engine": engine, "type": kind, "name": name, "url": url, "snippet": snippet}
+    if date:
+        r["date"] = date
+    return r
+
+
+def ti_abuseipdb(ind: str, kind: str, *, timeout: int = 30) -> dict:
+    """AbuseIPDB v2 — crowd-sourced abuse reports. IP addresses only."""
+    engine = "abuseipdb"
+    key = _api_key("ABUSEIPDB_API_KEY")
+    if not key:
+        return {"engine": engine, "status": "skipped (ABUSEIPDB_API_KEY not set)", "results": []}
+    if kind not in ("ipv4", "ipv6"):
+        return {"engine": engine, "status": f"n/a (IP-only service; got {kind})", "results": []}
+    qs = urllib.parse.urlencode({"ipAddress": ind, "maxAgeInDays": 90})
+    data, err = _api_call(f"https://api.abuseipdb.com/api/v2/check?{qs}",
+                          headers={"Key": key}, timeout=timeout)
+    if err:
+        return {"engine": engine, "status": f"error ({err})", "results": []}
+    d = (data or {}).get("data") or {}
+    score = d.get("abuseConfidenceScore", "?")
+    rows = [_row(engine, "verdict", f"abuse confidence {score}%",
+                 f"{d.get('totalReports', 0)} reports from "
+                 f"{d.get('numDistinctUsers', 0)} distinct users (last 90 days)",
+                 url=f"https://www.abuseipdb.com/check/{ind}")]
+    for label, key2 in (("ISP", "isp"), ("usage type", "usageType"), ("domain", "domain"),
+                        ("country", "countryName")):
+        if d.get(key2):
+            rows.append(_row(engine, "identity", label, str(d[key2])))
+    if d.get("countryCode") and not d.get("countryName"):
+        rows.append(_row(engine, "identity", "country", str(d["countryCode"])))
+    flags = [f for f, on in (("Tor exit node", d.get("isTor")),
+                             ("whitelisted", d.get("isWhitelisted")),
+                             ("non-public address", d.get("isPublic") is False)) if on]
+    if flags:
+        rows.append(_row(engine, "flag", "flags", ", ".join(flags)))
+    if d.get("lastReportedAt"):
+        rows.append(_row(engine, "date", "last reported",
+                         date=str(d["lastReportedAt"])[:10]))
+    hostnames = [h for h in (d.get("hostnames") or []) if h][:5]
+    if hostnames:
+        rows.append(_row(engine, "hostname", "reverse DNS", ", ".join(hostnames)))
+    return {"engine": engine, "status": "ok", "results": rows}
+
+
+VT_ENDPOINTS = {"ipv4": "ip_addresses", "ipv6": "ip_addresses", "domain": "domains",
+                "url": "urls", "md5": "files", "sha1": "files", "sha256": "files"}
+
+
+def ti_virustotal(ind: str, kind: str, *, timeout: int = 30) -> dict:
+    """VirusTotal v3 — multi-engine verdicts, identity, community votes."""
+    engine = "virustotal"
+    key = _api_key("VIRUSTOTAL_API_KEY", "VT_API_KEY")
+    if not key:
+        return {"engine": engine, "status": "skipped (VIRUSTOTAL_API_KEY not set)", "results": []}
+    endpoint = VT_ENDPOINTS.get(kind)
+    if not endpoint:
+        return {"engine": engine, "status": f"n/a (unsupported indicator type: {kind})",
+                "results": []}
+    ident = ind
+    if kind == "url":  # VT URL ids are unpadded base64url of the URL
+        ident = base64.urlsafe_b64encode(ind.encode()).decode().rstrip("=")
+    data, err = _api_call(
+        f"https://www.virustotal.com/api/v3/{endpoint}/{urllib.parse.quote(ident, safe='')}",
+        headers={"x-apikey": key}, timeout=timeout)
+    if err:
+        return {"engine": engine, "status": f"error ({err})", "results": []}
+    attrs = ((data or {}).get("data") or {}).get("attributes") or {}
+    stats = attrs.get("last_analysis_stats") or {}
+    malicious = int(stats.get("malicious") or 0)
+    suspicious = int(stats.get("suspicious") or 0)
+    total = sum(int(v or 0) for v in stats.values())
+    ui = f"https://www.virustotal.com/gui/{endpoint}/{ident}"
+    rows = [_row(engine, "verdict",
+                 f"{malicious} malicious · {suspicious} suspicious",
+                 f"{total} engines reported"
+                 + (f" · reputation {attrs['reputation']}" if attrs.get("reputation") is not None else ""),
+                 url=ui)]
+    votes = attrs.get("total_votes") or {}
+    if votes:
+        rows.append(_row(engine, "votes", "community votes",
+                         f"harmless={votes.get('harmless', 0)} "
+                         f"malicious={votes.get('malicious', 0)}"))
+    if kind in ("ipv4", "ipv6"):
+        for label, key2 in (("AS owner", "as_owner"), ("ASN", "asn"),
+                            ("country", "country"), ("network", "network")):
+            if attrs.get(key2):
+                rows.append(_row(engine, "identity", label, str(attrs[key2])))
+    elif kind == "domain":
+        if attrs.get("registrar"):
+            rows.append(_row(engine, "identity", "registrar", str(attrs["registrar"])))
+        cats = sorted({str(v) for v in (attrs.get("categories") or {}).values()})
+        if cats:
+            rows.append(_row(engine, "category", "categories", ", ".join(cats[:6])))
+        if attrs.get("creation_date"):
+            rows.append(_row(engine, "date", "created", date=_iso(attrs["creation_date"])))
+    elif kind == "url":
+        if attrs.get("last_final_url"):
+            rows.append(_row(engine, "identity", "final URL", str(attrs["last_final_url"])[:180]))
+        if attrs.get("title"):
+            rows.append(_row(engine, "identity", "page title", str(attrs["title"])[:160]))
+        cats = sorted({str(v) for v in (attrs.get("categories") or {}).values()})
+        if cats:
+            rows.append(_row(engine, "category", "categories", ", ".join(cats[:6])))
+    else:  # file hashes
+        for label, key2 in (("name", "meaningful_name"), ("file type", "type_description")):
+            if attrs.get(key2):
+                rows.append(_row(engine, "identity", label, str(attrs[key2])[:120]))
+        threat = ((attrs.get("popular_threat_classification") or {})
+                  .get("suggested_threat_label"))
+        if threat:
+            rows.append(_row(engine, "threat", "suggested threat label", str(threat)))
+        names = [n for n in (attrs.get("names") or []) if n][:5]
+        if names:
+            rows.append(_row(engine, "name", "known names", ", ".join(names)))
+        if attrs.get("size"):
+            rows.append(_row(engine, "identity", "size", f"{int(attrs['size']) // 1024} KB"))
+        if attrs.get("first_submission_date"):
+            rows.append(_row(engine, "date", "first submitted",
+                             date=_iso(attrs["first_submission_date"])))
+    if attrs.get("last_analysis_date"):
+        rows.append(_row(engine, "date", "last analysed", date=_iso(attrs["last_analysis_date"])))
+    return {"engine": engine, "status": "ok", "results": rows}
+
+
+OTX_TYPES = {"ipv4": "IPv4", "ipv6": "IPv6", "domain": "domain", "url": "URL",
+             "md5": "FileHash-MD5", "sha1": "FileHash-SHA1", "sha256": "FileHash-SHA256"}
+
+
+def _join_names(items, limit: int) -> str:
+    """OTX lists mix plain strings and dicts (malware_families carry display_name)."""
+    out = []
+    for it in (items or [])[:limit]:
+        if isinstance(it, dict):
+            it = it.get("display_name") or it.get("name") or it.get("id") or ""
+        it = str(it).strip()
+        if it:
+            out.append(it)
+    return ", ".join(out)
+
+
+def ti_otx(ind: str, kind: str, *, timeout: int = 30, max_pulses: int = 5) -> dict:
+    """AlienVault OTX — pulses (campaigns), validation sources, passive DNS."""
+    engine = "otx"
+    key = _api_key("OTX_API_KEY", "ALIENVAULT_OTX_API_KEY")
+    if not key:
+        return {"engine": engine, "status": "skipped (OTX_API_KEY not set)", "results": []}
+    otx_type = OTX_TYPES.get(kind)
+    if not otx_type:
+        return {"engine": engine, "status": f"n/a (unsupported indicator type: {kind})",
+                "results": []}
+    headers = {"X-OTX-API-KEY": key}
+    safe = ":" if kind == "ipv6" else ""  # OTX routes IPv6 literals with their colons
+    base = (f"https://otx.alienvault.com/api/v1/indicators/{otx_type}/"
+            f"{urllib.parse.quote(ind, safe=safe)}")
+    data, err = _api_call(base + "/general", headers=headers, timeout=timeout)
+    if err:
+        return {"engine": engine, "status": f"error ({err})", "results": []}
+    d = data or {}
+    pi = d.get("pulse_info") or {}
+    count = pi.get("count") or 0
+    rows = [_row(engine, "verdict", f"{count} OTX pulses reference this indicator",
+                 f"reputation {d['reputation']}" if d.get("reputation") is not None else "",
+                 url=f"https://otx.alienvault.com/indicator/{otx_type}/{ind}")]
+    for v in (d.get("validation") or [])[:4]:
+        if v.get("result") is not None:
+            rows.append(_row(engine, "validation", str(v.get("source") or "?"),
+                             f"{v.get('name') or ''} → {v.get('result')}"))
+    if d.get("whois"):
+        whois = str(d["whois"]).strip()
+        if whois.startswith("http"):  # OTX sometimes returns only a lookup link
+            rows.append(_row(engine, "whois", "whois lookup", url=whois))
+        else:
+            rows.append(_row(engine, "whois", "whois", " ".join(whois.split())[:220]))
+    if d.get("asn"):
+        rows.append(_row(engine, "identity", "ASN", str(d["asn"])))
+    pulses = sorted(pi.get("pulses") or [],
+                    key=lambda p: p.get("modified") or p.get("created") or "", reverse=True)
+    for p in pulses[:max_pulses]:
+        bits = []
+        if p.get("author_name"):
+            bits.append(f"by {p['author_name']}")
+        if p.get("created"):
+            bits.append(str(p["created"])[:10])
+        if p.get("adversary"):
+            bits.append(f"adversary: {p['adversary']}")
+        if p.get("malware_families"):
+            bits.append("families: " + _join_names(p["malware_families"], 3))
+        if p.get("tags"):
+            bits.append("tags: " + _join_names(p["tags"], 5))
+        if p.get("targeted_countries"):
+            bits.append("targets: " + _join_names(p["targeted_countries"], 4))
+        rows.append(_row(engine, "pulse", str(p.get("name") or "(unnamed pulse)")[:90],
+                         " · ".join(bits),
+                         url=f"https://otx.alienvault.com/pulse/{p.get('id')}"
+                         if p.get("id") else ""))
+    if kind in ("ipv4", "ipv6", "domain"):  # second call: passive DNS history
+        pd, perr = _api_call(base + "/passive_dns", headers=headers, timeout=timeout)
+        if not perr:
+            recs = sorted((pd or {}).get("passive_dns") or [],
+                          key=lambda r: r.get("last") or "", reverse=True)[:5]
+            for r in recs:
+                label = r.get("hostname") or r.get("address") or ""
+                if not label:
+                    continue
+                rows.append(_row(engine, "passive dns", str(label)[:120],
+                                 f"{r.get('record_type') or '?'} {r.get('address') or ''}"
+                                 f" first={str(r.get('first') or '')[:10]}"
+                                 f" last={str(r.get('last') or '')[:10]}"))
+    return {"engine": engine, "status": "ok", "results": rows}
+
+
+TI_PROVIDERS = (("abuseipdb", ti_abuseipdb), ("virustotal", ti_virustotal), ("otx", ti_otx))
+
+
+def ti_lookup(indicator: str, *, providers: str | None = None, ind_type: str | None = None,
+              timeout: int = 30, max_pulses: int = 5) -> tuple[str, list[dict]]:
+    """Query each configured provider for one indicator. Returns (kind, blocks)."""
+    _load_dotenv()
+    ind = indicator.strip()
+    kind = (ind_type or indicator_kind(ind)).lower()
+    if kind == "ip":
+        kind = "ipv6" if ":" in ind else "ipv4"
+    if kind == "unknown":
+        return kind, [{"engine": "enrich", "status": "unrecognised indicator "
+                       "(expected IP, domain, URL or md5/sha1/sha256)", "results": []}]
+    wanted = [p.strip().lower() for p in
+              (providers or "abuseipdb,virustotal,otx").split(",") if p.strip()]
+    blocks = []
+    for name, fn in TI_PROVIDERS:
+        if name not in wanted:
+            continue
+        if name == "otx":
+            blocks.append(fn(ind, kind, timeout=timeout, max_pulses=max_pulses))
+        else:
+            blocks.append(fn(ind, kind, timeout=timeout))
+    if not blocks:
+        blocks = [{"engine": "enrich", "status": f"no providers selected (got: {providers})",
+                   "results": []}]
+    return kind, blocks
+
+
 # ── leak-site lookup (ransomware.live) + onion verification (OpenTor) ─────────
 
 def _open_tor_scripts() -> Path:
@@ -902,6 +1252,17 @@ def main() -> int:
     b.add_argument("domain")
     b.add_argument("--json", action="store_true")
 
+    en = sub.add_parser("enrich", help="indicator reputation: AbuseIPDB + VirusTotal + OTX (keys in .env)")
+    en.add_argument("indicator", help="IP address, domain, URL, or md5/sha1/sha256 hash")
+    en.add_argument("--providers", default="abuseipdb,virustotal,otx",
+                    help="comma-separated subset of: abuseipdb,virustotal,otx")
+    en.add_argument("--type", dest="ind_type",
+                    choices=["ip", "ipv4", "ipv6", "domain", "url", "md5", "sha1", "sha256"],
+                    help="override indicator auto-detection")
+    en.add_argument("--max-pulses", type=int, default=5, help="OTX pulses to list (default 5)")
+    en.add_argument("--timeout", type=int, default=30)
+    en.add_argument("--json", action="store_true")
+
     rn = sub.add_parser("ransom", help="leak-site profile + current DLS onions (ransomware.live)")
     rn.add_argument("name", help="group name, e.g. lockbit / qilin / krybit")
     rn.add_argument("--verify", action="store_true", help="fetch each .onion via Tor and report status/title")
@@ -929,12 +1290,27 @@ def main() -> int:
     a_args = ap.parse_args()
 
     if a_args.cmd == "engines":
+        _load_dotenv()
         print(f"searxng    {SEARXNG_URL}  (telegago + x fallback)")
         print(f"lyzem      keyless, server-rendered  -> ok")
         print(f"x          via searxng site:x.com    -> ok (snippets only, bodies login-walled)")
         print(f"ctiwatch   exact /threats/<handle>   -> ok (keyword search not usable)")
         print(f"monitor    keyless public previews   -> ok")
+        for label, names in (("abuseipdb", ("ABUSEIPDB_API_KEY",)),
+                             ("virustotal", ("VIRUSTOTAL_API_KEY", "VT_API_KEY")),
+                             ("otx", ("OTX_API_KEY", "ALIENVAULT_OTX_API_KEY"))):
+            state = "key set" if _api_key(*names) else "no key (skipped)"
+            print(f"{label:<10} enrich: {state}")
         print(f"tor        on for --tor")
+        return 0
+
+    if a_args.cmd == "enrich":
+        kind, blocks = ti_lookup(a_args.indicator, providers=a_args.providers,
+                                 ind_type=a_args.ind_type, timeout=a_args.timeout,
+                                 max_pulses=a_args.max_pulses)
+        if not a_args.json:
+            print(f"indicator {a_args.indicator.strip()} ({kind})")
+        emit(blocks, as_json=a_args.json, title=a_args.indicator)
         return 0
 
     if a_args.cmd == "breach":

@@ -49,7 +49,7 @@ All published ports bind to localhost only — nothing is reachable from outside
 | Path | Role |
 |---|---|
 | `.opencode/skills/open-tor/` | Vendored [OpenTor](https://github.com/vichhka-git/OpenTor) (MIT) — Tor transport, 12 dark-web search engines, crawl, IOC extraction |
-| `.opencode/skills/osint-search/` | Public-source OSINT — SearXNG dorks (`sources.json`), Lyzem + CTIWatch direct adapters, channel preview monitor, `curl` page enrichment |
+| `.opencode/skills/osint-search/` | Public-source OSINT — SearXNG dorks (`sources.json`), Lyzem + CTIWatch direct adapters, channel preview monitor, `curl` page enrichment, keyed IOC reputation (AbuseIPDB / VirusTotal / OTX) |
 | `tools/searxng/` | Self-hosted SearXNG (core + valkey + tor 0.4.9.15), JSON API on `127.0.0.1:8888`; Tor config in `tor-config/torrc` |
 | `docs/darkweb-sources.md` | **Manual-visit appendix** — dark-web search engines, directories, leak tracking, archives, and address-verification rules (pipeline internals stay in this README) |
 | `investigations/` | Case reports, evidence and inputs — **gitignored**, kept local only |
@@ -99,6 +99,9 @@ python3 .opencode/skills/osint-search/scripts/osintsearch.py sources            
 python3 .opencode/skills/osint-search/scripts/osintsearch.py search "acme.com" --dork rentry
 python3 .opencode/skills/osint-search/scripts/osintsearch.py actor DaOnlySpark
 python3 .opencode/skills/osint-search/scripts/osintsearch.py monitor redpacketsecurity --limit 50
+
+# IOC reputation (optional keys in .opencode/skills/osint-search/.env)
+python3 .opencode/skills/osint-search/scripts/osintsearch.py enrich 8.8.8.8
 ```
 
 ## Reporting standard

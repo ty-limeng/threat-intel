@@ -1,11 +1,13 @@
 ---
 name: OSINT Search
-description: Search public Telegram and X/Twitter and look up threat-actor profiles. Use for OSINT when a case involves t.me or x.com links, actor handles, leak-channel chatter, ransomware victim announcements posted to social media, or claims that need corroboration outside the original leak site.
+description: Search public Telegram and X/Twitter, look up threat-actor profiles, and enrich IPs, domains, URLs and file hashes with AbuseIPDB, VirusTotal and AlienVault OTX. Use for OSINT when a case involves t.me or x.com links, actor handles, leak-channel chatter, ransomware victim announcements posted to social media, IOC reputation checks, or claims that need corroboration outside the original leak site.
 ---
 
 # OSINT Search
 
-Lean, keyless public-source OSINT. No account, no API key, stdlib only.
+Lean public-source OSINT. Core search is keyless. The three reputation providers
+(AbuseIPDB, VirusTotal, AlienVault OTX) need API keys in `.env` and are skipped when unset.
+Stdlib only — no third-party bundle, no account required for the keyless paths.
 
 ```
 scripts/osintsearch.py recon   <target>   # phase 1 clearnet, then phase 2 Tor
@@ -16,6 +18,7 @@ scripts/osintsearch.py darkfail [service]  # address lookup via dark.fail
 scripts/osintsearch.py ransom  <group>    # current leak-site onions (ransomware.live)
 scripts/osintsearch.py verify  <onion>    # is it reachable, and does the title match?
 scripts/osintsearch.py breach  <domain>   # infostealer credential exposure (free)
+scripts/osintsearch.py enrich  <ioc>      # AbuseIPDB + VirusTotal + OTX (needs keys)
 scripts/osintsearch.py sources            # list configured search sources
 scripts/osintsearch.py engines            # which backends are live right now
 ```
@@ -128,6 +131,45 @@ Two things to keep straight when reporting:
 Output is aggregate only: counts, endpoint URLs, families, dates, password-strength buckets. No
 usernames, passwords or personal identifiers are ever returned by this API.
 
+## Indicator enrichment — AbuseIPDB · VirusTotal · OTX (optional keys)
+
+One command, one indicator: IP, domain, URL, or md5/sha1/sha256 hash. The type is auto-detected and
+each provider is queried in turn; providers without a key report `skipped` instead of failing.
+
+```bash
+python3 scripts/osintsearch.py enrich 8.8.8.8
+python3 scripts/osintsearch.py enrich malicious.example --providers virustotal,otx
+python3 scripts/osintsearch.py enrich d41d8cd98f00b204e9800998ecf8427e --json
+python3 scripts/osintsearch.py enrich http://host/path --type url      # override detection
+python3 scripts/osintsearch.py engines                                 # shows which keys are set
+```
+
+Keys live in `.env` next to this skill (`.opencode/skills/osint-search/.env`), the repo root, or the
+cwd — real environment variables always win. Copy `.env.example` and fill in what you have:
+
+| Var | Service | Free tier | Covers |
+|---|---|---|---|
+| `ABUSEIPDB_API_KEY` | AbuseIPDB v2 | 1,000 checks/day | IPs only: abuse confidence, reports, ISP, Tor flag |
+| `VIRUSTOTAL_API_KEY` (alias `VT_API_KEY`) | VirusTotal v3 | 4 req/min, 500/day | IPs, domains, URLs, hashes: engine verdicts, identity, votes |
+| `OTX_API_KEY` (alias `ALIENVAULT_OTX_API_KEY`) | AlienVault OTX | generous | IPs, domains, URLs, hashes: pulses, validation, passive DNS |
+
+`--providers` narrows the set. `--max-pulses N` caps OTX pulse rows (default 5). `--timeout` sets the
+per-request timeout (default 30 s). These are clearnet services that treat Tor traffic as suspicious,
+so there is deliberately **no `--tor`** on `enrich`.
+
+Reading the output, per the repo reporting standard:
+
+- **Engine verdicts are `✓ Observed` data, but not a conclusion.** `0 malicious` does not clear an
+  indicator (fresh malware, private submissions) and `7 malicious` does not prove the sample you hold
+  is the same file — VT hash lookups are exact, URL/domain lookups are not.
+- **AbuseIPDB confidence is crowd-sourced and recency-weighted** (`maxAgeInDays=90`). A high score on
+  a shared CDN or NAT address is weak evidence; check `usageType` and `isWhitelisted` before reporting.
+- **OTX pulses are community submissions.** A pulse is a lead that someone grouped the indicator with
+  a campaign, not independent confirmation — verify the pulse's adversary/family claim elsewhere.
+- **Passive DNS and whois are historical**, not current ownership. A record can predate a domain sale.
+- Every provider is contacted directly and separately; one key being invalid (`401`) does not stop the
+  others, and the block status names the failure.
+
 ## Page fetch — SearXNG finds it, curl reads it
 
 Search snippets are truncated and sometimes stale. After the search phase, the top hits are fetched
@@ -234,3 +276,10 @@ Ransomware victim feeds (`@RedPacketSecurity`) and CTI accounts (`@DarkWebInform
 |---|---|---|
 | `SEARXNG_URL` | `http://127.0.0.1:8888` | telegago + x fallback index |
 | `TG_TOR_PROXY` | `socks5h://127.0.0.1:9050` | proxy used by `--tor` |
+| `ABUSEIPDB_API_KEY` | unset | `enrich`: AbuseIPDB v2 |
+| `VIRUSTOTAL_API_KEY` | unset | `enrich`: VirusTotal v3 (alias `VT_API_KEY`) |
+| `OTX_API_KEY` | unset | `enrich`: AlienVault OTX (alias `ALIENVAULT_OTX_API_KEY`) |
+| `OSINT_ENV` | unset | explicit path to the `.env` file to read |
+
+Keys are read from `.env` next to this skill, the repo root, or the cwd (in that order, first value
+wins); existing environment variables are never overridden. `.env` is gitignored at the repo root.
